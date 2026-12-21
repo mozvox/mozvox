@@ -152,6 +152,26 @@ fn time_ms(t: Time) -> i64 {
     t.as_millis().clamp(0, i64::MAX as i128) as i64
 }
 
+/// The synchronised lyrics of the ID3v2 tag at the start of the file, as LRC.
+fn synced_lyrics(path: &Path, rate: u32) -> Option<String> {
+    use std::io::Read;
+    let mut f = File::open(path).ok()?;
+    let mut head = [0u8; 10];
+    f.read_exact(&mut head).ok()?;
+    if &head[..3] != b"ID3" {
+        return None;
+    }
+    let size = head[6..10]
+        .iter()
+        .fold(0usize, |n, b| n << 7 | (*b & 0x7f) as usize);
+    let mut data = head.to_vec();
+    f.take(size.min(32 << 20) as u64)
+        .read_to_end(&mut data)
+        .ok()?;
+    let lrc = crate::id3::synced_lyrics(&data, rate);
+    (!lrc.is_empty()).then_some(lrc)
+}
+
 /// A song's container and decoder, freshly opened.
 struct Streams {
     format: Box<dyn FormatReader>,
@@ -304,6 +324,10 @@ impl Player {
             }
         }
         pictures.sort_by_key(|p| p.kind != "front_cover");
+        // Symphonia gives the plain lyrics of an MP3's tag; the synchronised ones win.
+        if let Some(synced) = synced_lyrics(path, rate) {
+            lyrics = synced;
+        }
         let mut chapters = Vec::new();
         if let Some(g) = format.chapters() {
             chapters_of(g, &mut chapters);

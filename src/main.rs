@@ -22,6 +22,7 @@ mod export;
 mod favorites;
 mod history;
 mod home;
+mod id3;
 mod instance;
 mod library;
 mod loudness;
