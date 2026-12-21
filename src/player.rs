@@ -369,6 +369,8 @@ mod tests {
             .collect()
     }
 
+    // Written with Unix paths; the Windows rules are tested in `playlist`.
+    #[cfg(unix)]
     #[test]
     fn reads_the_playlist_formats_without_the_core() {
         let d = dir("pl");

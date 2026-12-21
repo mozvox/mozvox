@@ -261,9 +261,27 @@ fn resolve(base: &Path, entry: &str) -> Option<String> {
     if let Some(i) = entry.find("://") {
         if i > 0 {
             let rest = entry.strip_prefix("file://")?;
-            return Some(percent_decode(rest));
+            let path = percent_decode(rest);
+            // file:///C:/music/a.mp3 is the path C:\music\a.mp3.
+            if cfg!(windows) {
+                let drive = path.as_bytes().get(2) == Some(&b':');
+                let path = if drive {
+                    path.trim_start_matches('/')
+                } else {
+                    &path
+                };
+                return Some(path.replace('/', "\\"));
+            }
+            return Some(path);
         }
     }
+    // Playlists written elsewhere use / in paths; Windows takes both, but the paths are kept
+    // in its own form.
+    let entry = if cfg!(windows) {
+        entry.replace('/', "\\")
+    } else {
+        entry.to_string()
+    };
     let p = PathBuf::from(entry);
     let p = if p.is_absolute() { p } else { base.join(p) };
     Some(clean(&p).to_string_lossy().into_owned())
@@ -322,11 +340,11 @@ pub fn write_m3u(
     let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut b = String::from("#EXTM3U\n");
     b.push_str(&format!("#PLAYLIST:{}\n", one_line(&p.name)));
-    let dir = std::fs::canonicalize(
+    let dir = plain(std::fs::canonicalize(
         path.parent()
             .filter(|d| !d.as_os_str().is_empty())
             .unwrap_or(Path::new(".")),
-    )?;
+    )?);
     for t in &p.tracks {
         if let Some(info) = info {
             if let Some((title, secs)) = info(t) {
@@ -340,13 +358,23 @@ pub fn write_m3u(
         let mut entry = t.clone();
         if relative {
             if let Some(rel) = relative_to(&dir, Path::new(t)) {
-                entry = rel.to_string_lossy().into_owned();
+                // Written with /, which every player reads.
+                entry = rel.to_string_lossy().replace('\\', "/");
             }
         }
         b.push_str(&entry);
         b.push('\n');
     }
     std::fs::write(path, b)
+}
+
+/// A path without Windows' `\\?\` prefix (which `canonicalize` adds), so that it compares with
+/// the paths the rest of the app has.
+pub fn plain(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => p,
+    }
 }
 
 fn relative_to(base: &Path, target: &Path) -> Option<PathBuf> {
@@ -377,7 +405,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("mozvox-pl-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
-        d
+        // The temporary folder may be named by its short form on Windows.
+        plain(std::fs::canonicalize(d).unwrap())
     }
 
     #[test]
@@ -430,7 +459,7 @@ mod tests {
             name: "My  list".into(),
             tracks: vec![
                 d.join("a.xm").to_string_lossy().into(),
-                d.join("sub/b.xm").to_string_lossy().into(),
+                d.join("sub").join("b.xm").to_string_lossy().into(),
             ],
             ..Default::default()
         };
@@ -459,6 +488,8 @@ mod tests {
         std::fs::remove_dir_all(d).ok();
     }
 
+    // Unix paths in the test; Windows turns them into its own form.
+    #[cfg(unix)]
     #[test]
     fn m3u_skips_urls_and_decodes_file_urls() {
         let d = dir("urls");

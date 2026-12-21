@@ -399,6 +399,12 @@ mod tests {
         assert_ne!(a, grid_key("Mix", &["/a".into()]));
         assert!(a.starts_with("Mix|"));
         let f = thumb_file(Path::new("/t"), "Mix & 1", &a);
-        assert!(f.to_string_lossy().starts_with("/t/Mix___1-"));
+        assert_eq!(f.parent(), Some(Path::new("/t")));
+        assert!(
+            f.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("Mix___1-")
+        );
     }
 }
