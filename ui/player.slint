@@ -1,0 +1,398 @@
+import { Theme } from "theme.slint";
+import { Ic } from "icons.slint";
+import { Icon, IconButton } from "widgets.slint";
+import { App, Logic } from "state.slint";
+
+/// One line of text that, when it is wider than its room, scrolls to its end while the pointer is on it.
+component Marquee inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 0.875rem;
+    in property <int> font-weight: 400;
+    in property <brush> text-color: Theme.text;
+    in property <brush> fade-to: Theme.surface;
+    callback clicked();
+    callback right-clicked();
+    property <length> over: Math.max(label.preferred-width - root.width, 0px);
+    property <bool> hover: touch.has-hover;
+    clip: true;
+    min-width: 0;
+    horizontal-stretch: 1;
+    height: label.preferred-height;
+    background: transparent;
+
+    label := Text {
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.text-color;
+        wrap: no-wrap;
+        x: root.hover && root.over > 0 ? -root.over : 0;
+        animate x {
+            duration: root.hover ? root.over / 28px * 1s : Math.min(root.over / 140px * 1s, 400ms);
+            easing: root.hover ? linear : ease-out;
+        }
+    }
+    // The text fades where it runs off an edge, also while it scrolls.
+    if root.over > 0 && label.x > -root.over + 0.5px: Rectangle {
+        x: parent.width - 1.125rem;
+        width: 1.125rem;
+        background: @linear-gradient(90deg, transparent 0%, root.fade-to 100%);
+    }
+    if root.over > 0 && label.x < -0.5px: Rectangle {
+        x: 0;
+        width: 1.125rem;
+        background: @linear-gradient(90deg, root.fade-to 0%, transparent 100%);
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// The seek bar: the track, what has played, and the handle.
+component SeekBar inherits Rectangle {
+    height: 1.25rem;
+    background: transparent;
+    accessible-role: slider;
+    accessible-label: "Seek";
+    accessible-value: App.pos-text;
+    property <float> drag-frac;
+    property <float> shown: touch.pressed ? drag-frac : App.seek-value / 1000;
+    property <length> pad: 0.5rem;
+    opacity: App.seek-enabled ? 1 : 0.55;
+    function frac-at(x: length) -> float {
+        return Math.clamp((x - pad) / Math.max(root.width - 2 * pad, 1px), 0, 1);
+    }
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 0.375rem;
+        border-radius: 0.1875rem;
+        background: Theme.border;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            height: parent.height;
+            width: pad + (root.width - 2 * pad) * root.shown;
+            border-radius: parent.border-radius;
+            background: Theme.accent;
+        }
+    }
+
+    Rectangle {
+        x: pad + (root.width - 2 * pad) * root.shown - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: 1rem;
+        height: 1rem;
+        border-radius: 0.5rem;
+        background: #ffffff;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: #0000004d;
+        drop-shadow-offset-y: 1px;
+    }
+
+    touch := TouchArea {
+        enabled: App.seek-enabled;
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.drag-frac = root.frac-at(self.mouse-x);
+                Logic.seek-fraction(root.drag-frac);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-frac = root.frac-at(self.mouse-x);
+                Logic.seek-fraction(root.drag-frac);
+            }
+        }
+        scroll-event(e) => {
+            Logic.seek-by(e.delta-y > 0 ? 5 : -5);
+            accept
+        }
+    }
+}
+
+/// The volume bar, with a mark at 100% when the volume goes up to 200%.
+component VolumeBar inherits Rectangle {
+    width: 6.875rem;
+    height: 1.25rem;
+    background: transparent;
+    accessible-role: slider;
+    accessible-label: "Volume";
+    accessible-value: App.volume-text;
+    property <length> pad: 0.5625rem;
+    property <float> frac: Math.clamp(App.volume / App.volume-max, 0, 1);
+    function set-from(x: length) {
+        Logic.set-volume(Math.clamp((x - pad) / Math.max(root.width - 2 * pad, 1px), 0, 1) * App.volume-max);
+    }
+
+    Rectangle {
+        x: pad - 4px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 2 * pad + 8px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.border;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            height: parent.height;
+            width: (parent.width - 8px) * root.frac + 4px;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+
+        if App.volume-max > 1: Rectangle {
+            x: parent.width / 2 - 1px;
+            width: 2px;
+            background: Theme.muted;
+        }
+    }
+
+    Rectangle {
+        x: pad + (root.width - 2 * pad) * root.frac - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: 1.125rem;
+        height: 1.125rem;
+        border-radius: 0.5625rem;
+        background: #ffffff;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: #0000004d;
+        drop-shadow-offset-y: 1px;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.set-from(self.mouse-x); }
+        }
+        moved => {
+            if (self.pressed) { root.set-from(self.mouse-x); }
+        }
+        scroll-event(e) => {
+            Logic.volume-wheel(e.delta-y > 0 ? 1 : -1);
+            accept
+        }
+    }
+}
+
+/// The bar at the bottom: the track, the controls and the volume.
+export component PlayerBar inherits Rectangle {
+    height: 4.75rem;
+    background: Theme.surface;
+    clip: true;
+    property <length> center-w: Math.max(Math.min(root.width * 0.5, 48rem), App.narrow ? 14.75rem : 16.25rem);
+    property <length> side-w: Math.max((root.width - 3rem - root.center-w) / 2, 0px);
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 0.75rem;
+        padding-right: 0.75rem;
+        spacing: 0.75rem;
+
+        // Left: the track, with its cover and a heart.
+        HorizontalLayout {
+            width: root.side-w;
+            spacing: App.narrow ? 0.375rem : 0.625rem;
+
+            Rectangle {
+                width: App.narrow ? 2.625rem : 3.125rem;
+                height: self.width;
+                y: (parent.height - self.height) / 2;
+                border-radius: 0.375rem;
+                background: Theme.hover;
+                clip: true;
+                if App.has-cover: Image {
+                    source: App.now-cover;
+                    image-fit: cover;
+                    width: 100%;
+                    height: 100%;
+                }
+                if !App.has-cover: Icon {
+                    d: Ic.music;
+                    size: 1.625rem;
+                    color: Theme.muted;
+                }
+                TouchArea {
+                    mouse-cursor: App.has-cover ? MouseCursor.pointer : MouseCursor.default;
+                    clicked => { if (App.has-cover) { Logic.open-cover(); } }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0;
+
+                Marquee {
+                    text: App.loading-text != "" && !App.has-now ? App.loading-text : App.now-title;
+                    font-weight: 600;
+                    clicked => { Logic.show-playing(); }
+
+                    ContextMenuArea {
+                        Menu {
+                            MenuItem {
+                                title: "Details";
+                                enabled: App.has-now;
+                                activated => { Logic.now-details(); }
+                            }
+
+                            MenuItem {
+                                title: "Copy path";
+                                enabled: App.has-now;
+                                activated => { Logic.copy-now-path(); }
+                            }
+                        }
+                    }
+                }
+
+                Marquee {
+                    text: App.now-subtitle;
+                    font-size: 0.75rem;
+                    text-color: Theme.muted;
+                    clicked => { Logic.show-playing(); }
+                }
+            }
+
+            if App.has-now: IconButton {
+                icon: App.now-fav ? Ic.heart : Ic.heart-off;
+                tip: "Like";
+                tip-above: true;
+                active: App.now-fav;
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.toggle-now-fav(); }
+            }
+        }
+
+        // Centre: transport and seek bar.
+        VerticalLayout {
+            width: root.center-w;
+            alignment: center;
+            spacing: 0;
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 0.375rem;
+
+                IconButton {
+                    icon: Ic.shuffle;
+                    tip: "Shuffle";
+                    tip-above: true;
+                    active: App.shuffle;
+                    clicked => { Logic.toggle-shuffle(); }
+                }
+
+                IconButton {
+                    icon: Ic.prev;
+                    tip: "Previous (Ctrl+←)";
+                    tip-above: true;
+                    clicked => { Logic.previous(); }
+                }
+
+                IconButton {
+                    icon: App.playing ? Ic.pause : Ic.play;
+                    tip: "Play / pause (Space)";
+                    tip-above: true;
+                    size: 2.5rem;
+                    icon-size: 1.5rem;
+                    fill: Theme.text;
+                    icon-color: Theme.background;
+                    clicked => { Logic.toggle-play(); }
+                }
+
+                IconButton {
+                    icon: Ic.next;
+                    tip: "Next (Ctrl+→)";
+                    tip-above: true;
+                    clicked => { Logic.next(); }
+                }
+
+                IconButton {
+                    icon: App.repeat == "one" ? Ic.repeat-one : Ic.repeat;
+                    tip: "Repeat: " + App.repeat;
+                    tip-above: true;
+                    active: App.repeat != "off";
+                    clicked => { Logic.cycle-repeat(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 0.625rem;
+                alignment: center;
+
+                Text {
+                    text: App.pos-text;
+                    width: 2.75rem;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+
+                SeekBar {
+                    horizontal-stretch: 1;
+                    preferred-width: 41.25rem;
+                    max-width: 41.25rem;
+                    min-width: 4rem;
+                }
+
+                Text {
+                    text: App.dur-text;
+                    width: 2.75rem;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Right: lyrics, effects, volume.
+        HorizontalLayout {
+            width: root.side-w;
+            alignment: end;
+            spacing: 0.125rem;
+            if !App.narrow && App.has-now && App.now-has-lyrics: IconButton {
+                icon: Ic.lyrics;
+                tip: "Lyrics";
+                tip-above: true;
+                active: App.lyrics-open;
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.toggle-lyrics(); }
+            }
+            IconButton {
+                icon: Ic.sound;
+                tip: "Sound effects";
+                tip-above: true;
+                active: App.fx-on;
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.open-sound(); }
+            }
+
+            IconButton {
+                icon: App.muted || App.volume == 0 ? Ic.mute : Ic.volume;
+                tip: App.volume-text;
+                tip-above: true;
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.toggle-mute(); }
+                scrolled(d) => { Logic.volume-wheel(d); }
+            }
+
+            if !App.narrow: VolumeBar {
+                y: (parent.height - self.height) / 2;
+            }
+        }
+    }
+}

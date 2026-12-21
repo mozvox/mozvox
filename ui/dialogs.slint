@@ -1,0 +1,1222 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Ic } from "icons.slint";
+import {
+    Icon,
+    IconButton,
+    Btn,
+    Switch,
+    Check,
+    Radio,
+    LineEdit,
+    Select,
+    Segmented,
+    TabBar,
+    HSlider,
+    VFader,
+    Modal,
+    Heading,
+    Section,
+    Field,
+    Rule,
+    Spinner,
+} from "widgets.slint";
+import { App, Logic, KeyValue, SmartRule } from "state.slint";
+
+// What each dialog shows. The Rust side opens a dialog by setting `open`, fills in its fields,
+// and hears of the changes through the generic `Logic.dlg-*` callbacks, keyed by name.
+
+export global NameDlg {
+    in-out property <bool> open;
+    /// 0 a new playlist, 1 a playlist's new name.
+    in property <int> mode;
+    in-out property <string> text;
+}
+
+export global ConfirmDlg {
+    in-out property <bool> open;
+    in property <string> title;
+    in property <string> message;
+    in property <string> ok-text: "Delete";
+}
+
+export global CoverDlg {
+    in-out property <bool> open;
+}
+
+export global InfoDlg {
+    in-out property <bool> open;
+    in property <[KeyValue]> rows;
+    in property <string> lyrics;
+}
+
+export global AboutDlg {
+    in-out property <bool> open;
+    in property <string> core-info;
+}
+
+export global SettingsDlg {
+    in-out property <bool> open;
+    in-out property <int> tab;
+    in property <[string]> theme-names;
+    in-out property <int> theme-index;
+    in-out property <float> scale-pct: 100;
+    in-out property <bool> show-header;
+    in property <[string]> column-names;
+    in-out property <int> column-index;
+    in property <[string]> folders;
+    in-out property <bool> restore-state;
+    in-out property <bool> gapless;
+    in-out property <int> previous-index;
+    in-out property <bool> notifications;
+    in-out property <bool> tray;
+    in-out property <bool> desktop-entry;
+    in-out property <string> soundfont;
+    in-out property <string> psf-bios;
+    in-out property <string> rhythm-rom;
+}
+
+export global SoundDlg {
+    in-out property <bool> open;
+    in-out property <int> tab;
+    in-out property <bool> enabled;
+    in-out property <bool> mono;
+    in-out property <int> normalize;
+    in-out property <bool> boost;
+    in-out property <float> bass;
+    in-out property <float> bass-freq: 76;
+    in-out property <float> treble;
+    in-out property <int> treble-mode;
+    in-out property <bool> eq;
+    in property <[string]> presets;
+    in-out property <int> preset;
+    in-out property <[float]> bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+}
+
+export global SmartDlg {
+    in-out property <bool> open;
+    in-out property <string> name;
+    in property <[string]> presets;
+    in-out property <int> preset;
+    in property <[string]> field-labels;
+    in property <[SmartRule]> rules;
+    in-out property <bool> match-any;
+    in-out property <int> sort-field;
+    in-out property <bool> desc;
+    in-out property <string> limit;
+    in property <string> summary;
+}
+
+export global ExportDlg {
+    in-out property <bool> open;
+    in property <string> heading;
+    in property <string> folder;
+    /// 0 best, 1 high, 2 smaller, 3 constant 320 kbit/s.
+    in-out property <int> quality: 1;
+    in-out property <bool> replace;
+}
+
+export global Dlg {
+    pure callback smart-op-labels(int) -> [string];
+}
+
+component Buttons inherits HorizontalLayout {
+    alignment: end;
+    spacing: 0.5rem;
+    @children
+}
+
+component NameDialog inherits Modal {
+    label: "Playlist name";
+    panel-max: 22.5rem;
+    dismissed => { Logic.dlg-action("name-cancel"); }
+
+    Heading {
+        text: NameDlg.mode == 0 ? "New playlist" : "Rename playlist";
+    }
+
+    name := LineEdit {
+        placeholder: "Name";
+        label: "Name";
+        text <=> NameDlg.text;
+        accepted(t) => { Logic.dlg-action("name-ok"); }
+        init => { self.focus(); }
+    }
+
+    if NameDlg.mode == 0: HorizontalLayout {
+        spacing: 0.5rem;
+
+        Btn {
+            text: "Import…";
+            clicked => { Logic.dlg-action("name-import"); }
+        }
+
+        Btn {
+            text: "Smart playlist…";
+            clicked => { Logic.dlg-action("name-smart"); }
+        }
+    }
+    Buttons {
+        Btn {
+            text: "Cancel";
+            clicked => { Logic.dlg-action("name-cancel"); }
+        }
+
+        Btn {
+            text: NameDlg.mode == 0 ? "Create" : "Rename";
+            primary: true;
+            clicked => { Logic.dlg-action("name-ok"); }
+        }
+    }
+}
+
+component ConfirmDialog inherits Modal {
+    label: ConfirmDlg.title;
+    panel-max: 23.75rem;
+    dismissed => { Logic.dlg-action("confirm-cancel"); }
+
+    Heading {
+        text: ConfirmDlg.title;
+    }
+
+    Text {
+        text: ConfirmDlg.message;
+        color: Theme.muted;
+        font-size: 0.8125rem;
+        wrap: word-wrap;
+    }
+
+    Buttons {
+        Btn {
+            text: "Cancel";
+            clicked => { Logic.dlg-action("confirm-cancel"); }
+        }
+
+        Btn {
+            text: ConfirmDlg.ok-text;
+            danger: true;
+            clicked => { Logic.dlg-action("confirm-ok"); }
+        }
+    }
+}
+
+component CoverDialog inherits Modal {
+    label: "Cover";
+    panel-max: 36rem;
+    pad: 0.75rem;
+    dismissed => { CoverDlg.open = false; }
+
+    Rectangle {
+        height: min(34rem, root.height - 9rem);
+
+        Image {
+            source: App.now-cover;
+            image-fit: contain;
+            width: 100%;
+            height: 100%;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 0.5rem;
+
+        Btn {
+            text: "Save as it is…";
+            clicked => { Logic.dlg-action("cover-save"); }
+        }
+
+        Btn {
+            text: "Copy to clipboard";
+            clicked => { Logic.dlg-action("cover-copy"); }
+        }
+
+        Rectangle { }
+
+        Btn {
+            text: "Close";
+            primary: true;
+            clicked => { CoverDlg.open = false; }
+        }
+    }
+}
+
+component InfoDialog inherits Modal {
+    label: "Track details";
+    panel-max: 37.5rem;
+    dismissed => { InfoDlg.open = false; }
+
+    Heading {
+        text: "Details";
+    }
+
+    ScrollView {
+        height: min(23.75rem, root.height - 12rem);
+        viewport-width: self.width;
+
+        VerticalLayout {
+            spacing: 0.25rem;
+            alignment: start;
+            for kv in InfoDlg.rows: HorizontalLayout {
+                spacing: 0.75rem;
+
+                Text {
+                    text: kv.key;
+                    width: 6.875rem;
+                    color: Theme.muted;
+                    font-size: 0.8125rem;
+                    vertical-alignment: top;
+                }
+
+                TextInput {
+                    text: kv.value;
+                    read-only: true;
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    font-size: 0.8125rem;
+                    selection-background-color: Theme.accent.transparentize(0.65);
+                    horizontal-stretch: 1;
+                    accessible-role: none;
+                }
+            }
+            if InfoDlg.lyrics != "": Text {
+                text: "Lyrics";
+                color: Theme.text;
+                font-weight: 600;
+                font-size: 0.8125rem;
+            }
+            if InfoDlg.lyrics != "": TextInput {
+                text: InfoDlg.lyrics;
+                read-only: true;
+                wrap: word-wrap;
+                color: Theme.text;
+                font-size: 0.8125rem;
+                selection-background-color: Theme.accent.transparentize(0.65);
+                accessible-role: none;
+            }
+        }
+    }
+
+    Buttons {
+        Btn {
+            text: "Copy path";
+            clicked => { Logic.dlg-action("info-copy-path"); }
+        }
+
+        Btn {
+            text: "Close";
+            primary: true;
+            clicked => { InfoDlg.open = false; }
+        }
+    }
+}
+
+component AboutDialog inherits Modal {
+    label: "About";
+    panel-max: 32.5rem;
+    dismissed => { AboutDlg.open = false; }
+
+    Text {
+        text: "mozvox";
+        color: Theme.text;
+        font-size: 1.25rem;
+        font-weight: 700;
+    }
+
+    Text {
+        text: "A music player for tracker modules, chiptunes, game music and recorded audio.";
+        color: Theme.muted;
+        wrap: word-wrap;
+        font-size: 0.8125rem;
+    }
+
+    Text {
+        text: AboutDlg.core-info;
+        color: Theme.text;
+        font-size: 0.8125rem;
+        wrap: word-wrap;
+    }
+
+    Section {
+        text: "Shortcuts";
+    }
+
+    VerticalLayout {
+        spacing: 0.25rem;
+        for k in [
+            { key: "Space", what: "play / pause" },
+            { key: "← / →", what: "seek 5 s" },
+            { key: "Ctrl+← / →", what: "previous / next track" },
+            { key: "Ctrl+↑ / ↓", what: "volume" },
+            { key: "Ctrl+1 … 4", what: "home / library / queue / favorites" },
+            { key: "Delete", what: "remove selected tracks (queue, playlist)" },
+            { key: "Ctrl+F", what: "search" },
+            { key: "Ctrl+,", what: "settings" },
+            { key: "F1", what: "this window" },
+            { key: "Ctrl+Q", what: "quit" },
+        ]: HorizontalLayout {
+            spacing: 0.75rem;
+
+            Text {
+                text: k.key;
+                width: 7.5rem;
+                color: Theme.text;
+                font-size: 0.8125rem;
+                font-weight: 600;
+            }
+
+            Text {
+                text: k.what;
+                color: Theme.muted;
+                font-size: 0.8125rem;
+            }
+        }
+    }
+
+    Buttons {
+        Btn {
+            text: "Close";
+            primary: true;
+            clicked => { AboutDlg.open = false; }
+        }
+    }
+}
+
+component PathField inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <string> value;
+    in property <string> key;
+    spacing: 0.75rem;
+
+    Text {
+        text: root.label;
+        width: 7.5rem;
+        color: Theme.text;
+        font-size: 0.8125rem;
+        vertical-alignment: center;
+    }
+
+    LineEdit {
+        text: root.value;
+        placeholder: root.hint;
+        label: root.label;
+        horizontal-stretch: 1;
+        edited(t) => { Logic.dlg-text(root.key, t); }
+        accepted(t) => { Logic.dlg-text(root.key, t); }
+    }
+
+    Btn {
+        text: "Browse…";
+        clicked => { Logic.dlg-action("browse:" + root.key); }
+    }
+}
+
+component SettingsDialog inherits Modal {
+    label: "Settings";
+    panel-max: 38.75rem;
+    dismissed => { SettingsDlg.open = false; }
+
+    Heading {
+        text: "Settings";
+    }
+
+    TabBar {
+        model: ["Appearance", "Library", "Playback", "System", "Formats"];
+        current-index <=> SettingsDlg.tab;
+    }
+
+    ScrollView {
+        height: min(21.25rem, root.height - 13rem);
+        viewport-width: self.width;
+
+        VerticalLayout {
+            spacing: 0.875rem;
+            alignment: start;
+            padding-right: 0.5rem;
+            if SettingsDlg.tab == 0: Field {
+                label: "Theme";
+
+                Select {
+                    model: SettingsDlg.theme-names;
+                    current-index: SettingsDlg.theme-index;
+                    label: "Theme";
+                    max-width: 13.75rem;
+                    selected(i) => { Logic.dlg-int("theme", i); }
+                }
+            }
+            if SettingsDlg.tab == 0: Field {
+                label: "Interface size";
+
+                HSlider {
+                    minimum: 75;
+                    maximum: 200;
+                    step: 25;
+                    value: SettingsDlg.scale-pct;
+                    label: "Interface size";
+                    horizontal-stretch: 1;
+                    changed(v) => { Logic.dlg-float("scale", v); }
+                }
+
+                Text {
+                    text: Math.round(SettingsDlg.scale-pct) + "%";
+                    width: 3rem;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                }
+            }
+            if SettingsDlg.tab == 0: Field {
+                label: "Column header";
+
+                Switch {
+                    text: "Show the header above track lists";
+                    checked: SettingsDlg.show-header;
+                    toggled(on) => { Logic.dlg-bool("show-header", on); }
+                }
+            }
+            if SettingsDlg.tab == 0: Field {
+                label: "Extra column";
+
+                Select {
+                    model: SettingsDlg.column-names;
+                    current-index: SettingsDlg.column-index;
+                    label: "Extra column";
+                    max-width: 11.25rem;
+                    selected(i) => { Logic.dlg-int("column", i); }
+                }
+            }
+
+            if SettingsDlg.tab == 1: Section {
+                text: "Music folders";
+            }
+            if SettingsDlg.tab == 1 && SettingsDlg.folders.length == 0: Text {
+                text: "No folders yet: songs you open or drop still play, but the library stays empty.";
+                color: Theme.muted;
+                font-size: 0.8125rem;
+                wrap: word-wrap;
+            }
+            if SettingsDlg.tab == 1: VerticalLayout {
+                spacing: 0.25rem;
+                for f[i] in SettingsDlg.folders: HorizontalLayout {
+                    spacing: 0.5rem;
+
+                    Icon {
+                        d: Ic.folder;
+                        size: 1.125rem;
+                        color: Theme.muted;
+                        y: (parent.height - self.height) / 2;
+                    }
+
+                    Text {
+                        text: f;
+                        color: Theme.text;
+                        font-size: 0.8125rem;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+
+                    IconButton {
+                        icon: Ic.close;
+                        tip: "Remove " + f;
+                        size: 2rem;
+                        clicked => { Logic.dlg-int("remove-folder", i); }
+                    }
+                }
+            }
+            if SettingsDlg.tab == 1: HorizontalLayout {
+                spacing: 0.5rem;
+                alignment: start;
+
+                Btn {
+                    text: "Add a folder…";
+                    clicked => { Logic.dlg-action("add-folder"); }
+                }
+
+                Btn {
+                    text: "Rescan";
+                    clicked => { Logic.rescan(); }
+                }
+            }
+
+            if SettingsDlg.tab == 2: Field {
+                label: "Last session";
+
+                Switch {
+                    text: "Reopen the last list and track";
+                    checked: SettingsDlg.restore-state;
+                    toggled(on) => { Logic.dlg-bool("restore-state", on); }
+                }
+            }
+            if SettingsDlg.tab == 2: Field {
+                label: "Gapless";
+
+                Switch {
+                    text: "Prepare the next track ahead";
+                    checked: SettingsDlg.gapless;
+                    toggled(on) => { Logic.dlg-bool("gapless", on); }
+                }
+            }
+            if SettingsDlg.tab == 2: Field {
+                label: "Previous";
+
+                Select {
+                    model: ["Go to the previous song", "Restart the song first (after 3 s)"];
+                    current-index: SettingsDlg.previous-index;
+                    label: "Previous button";
+                    max-width: 20rem;
+                    selected(i) => { Logic.dlg-int("previous", i); }
+                }
+            }
+            if SettingsDlg.tab == 2: Field {
+                label: "Lyrics";
+
+                Switch {
+                    text: "Scroll with the song";
+                    checked: App.lyrics-follow;
+                    toggled(on) => { Logic.dlg-bool("lyrics-follow", on); }
+                }
+            }
+            if SettingsDlg.tab == 2: Field {
+                label: "Sound effects";
+
+                HorizontalLayout {
+                    alignment: start;
+
+                    Btn {
+                        text: "Open…";
+                        clicked => { Logic.dlg-action("open-sound"); }
+                    }
+                }
+            }
+
+            if SettingsDlg.tab == 3: Field {
+                label: "Notifications";
+
+                Switch {
+                    text: "Notify on track changes";
+                    checked: SettingsDlg.notifications;
+                    toggled(on) => { Logic.dlg-bool("notifications", on); }
+                }
+            }
+            if SettingsDlg.tab == 3: Field {
+                label: "Tray icon";
+
+                Switch {
+                    text: "Show an icon with controls";
+                    checked: SettingsDlg.tray;
+                    toggled(on) => { Logic.dlg-bool("tray", on); }
+                }
+            }
+            if SettingsDlg.tab == 3: Field {
+                label: "Desktop entry";
+
+                Switch {
+                    text: "Add to the application menu (Linux)";
+                    checked: SettingsDlg.desktop-entry;
+                    toggled(on) => { Logic.dlg-bool("desktop-entry", on); }
+                }
+            }
+
+            if SettingsDlg.tab == 4: Text {
+                text: "Some formats need a file mozvox cannot ship.";
+                color: Theme.muted;
+                font-size: 0.8125rem;
+                wrap: word-wrap;
+            }
+            if SettingsDlg.tab == 4: PathField {
+                label: "MIDI SoundFont";
+                hint: ".sf2, .sf3, .dls, .gig, .sfz";
+                key: "soundfont";
+                value: SettingsDlg.soundfont;
+            }
+            if SettingsDlg.tab == 4: PathField {
+                label: "PlayStation BIOS";
+                hint: "PS2 BIOS or hebios";
+                key: "psf-bios";
+                value: SettingsDlg.psf-bios;
+            }
+            if SettingsDlg.tab == 4: PathField {
+                label: "PC-98 drum ROM";
+                hint: "ym2608_adpcm_rom.bin";
+                key: "rhythm-rom";
+                value: SettingsDlg.rhythm-rom;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 0.5rem;
+
+        Btn {
+            text: "About";
+            clicked => { Logic.dlg-action("open-about"); }
+        }
+
+        Rectangle { }
+
+        Btn {
+            text: "Done";
+            primary: true;
+            clicked => { SettingsDlg.open = false; }
+        }
+    }
+}
+
+component SoundDialog inherits Modal {
+    label: "Sound effects";
+    panel-max: 41.25rem;
+    dismissed => { SoundDlg.open = false; }
+
+    HorizontalLayout {
+        Heading {
+            text: "Sound effects";
+            horizontal-stretch: 1;
+        }
+
+        Switch {
+            text: "On";
+            checked: SoundDlg.enabled;
+            toggled(on) => { Logic.dlg-bool("fx-enabled", on); }
+        }
+    }
+
+    TabBar {
+        model: ["General", "Tone", "Equalizer"];
+        current-index <=> SoundDlg.tab;
+    }
+
+    Rectangle {
+        height: min(18.75rem, root.height - 14rem);
+        if SoundDlg.tab == 0: VerticalLayout {
+            spacing: 0.875rem;
+            alignment: start;
+            padding-top: 0.25rem;
+
+            Field {
+                label: "Mono";
+
+                Switch {
+                    text: "Mix both channels";
+                    checked: SoundDlg.mono;
+                    toggled(on) => { Logic.dlg-bool("fx-mono", on); }
+                }
+            }
+
+            Text {
+                text: "For one speaker or one earbud.";
+                color: Theme.muted;
+                font-size: 0.75rem;
+                x: 8.25rem;
+            }
+
+            Field {
+                label: "Volume boost";
+
+                Switch {
+                    text: "Allow up to 200%";
+                    checked: SoundDlg.boost;
+                    toggled(on) => { Logic.dlg-bool("boost", on); }
+                }
+            }
+
+            Text {
+                text: "The volume bar then goes past 100%, which a mark shows.";
+                color: Theme.muted;
+                font-size: 0.75rem;
+                x: 8.25rem;
+            }
+
+            Field {
+                label: "Normalize";
+
+                Select {
+                    model: ["Off", "Track", "Album", "Loudness"];
+                    current-index: SoundDlg.normalize;
+                    label: "Normalize volume";
+                    max-width: 11.25rem;
+                    selected(i) => { Logic.dlg-int("fx-normalize", i); }
+                }
+            }
+
+            Text {
+                text: "Evens out the loudness between tracks: ReplayGain tags where the file has them, else the measured loudness.";
+                color: Theme.muted;
+                font-size: 0.75rem;
+                wrap: word-wrap;
+                x: 8.25rem;
+                width: parent.width - 8.25rem;
+            }
+        }
+        if SoundDlg.tab == 1: VerticalLayout {
+            spacing: 0.875rem;
+            alignment: start;
+            padding-top: 0.25rem;
+
+            Text {
+                text: "Bass";
+                color: Theme.text;
+                font-weight: 600;
+                font-size: 0.8125rem;
+            }
+
+            Field {
+                label: "Amount";
+
+                HSlider {
+                    value: SoundDlg.bass;
+                    label: "Bass";
+                    horizontal-stretch: 1;
+                    changed(v) => { Logic.dlg-float("fx-bass", v); }
+                }
+
+                Text {
+                    text: Math.round(SoundDlg.bass * 100) + "%";
+                    width: 2.75rem;
+                    horizontal-alignment: right;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                }
+            }
+
+            Field {
+                label: "Speaker size";
+
+                HSlider {
+                    minimum: 30;
+                    maximum: 160;
+                    value: SoundDlg.bass-freq;
+                    label: "Bass frequency";
+                    horizontal-stretch: 1;
+                    changed(v) => { Logic.dlg-float("fx-bass-freq", v); }
+                }
+
+                Text {
+                    text: Math.round(SoundDlg.bass-freq) + " Hz";
+                    width: 2.75rem;
+                    horizontal-alignment: right;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                }
+            }
+
+            Text {
+                text: "Treble";
+                color: Theme.text;
+                font-weight: 600;
+                font-size: 0.8125rem;
+            }
+
+            Field {
+                label: "Amount";
+
+                HSlider {
+                    value: SoundDlg.treble;
+                    label: "Treble";
+                    horizontal-stretch: 1;
+                    changed(v) => { Logic.dlg-float("fx-treble", v); }
+                }
+
+                Text {
+                    text: Math.round(SoundDlg.treble * 100) + "%";
+                    width: 2.75rem;
+                    horizontal-alignment: right;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                }
+            }
+
+            Field {
+                label: "Style";
+
+                Segmented {
+                    model: ["Natural", "Bright"];
+                    current-index: SoundDlg.treble-mode;
+                    max-width: 12.5rem;
+                    selected(i) => { Logic.dlg-int("fx-treble-mode", i); }
+                }
+            }
+        }
+        if SoundDlg.tab == 2: VerticalLayout {
+            spacing: 0.5rem;
+            padding-top: 0.25rem;
+
+            HorizontalLayout {
+                spacing: 0.625rem;
+
+                Switch {
+                    text: "Equalizer";
+                    checked: SoundDlg.eq;
+                    toggled(on) => { Logic.dlg-bool("fx-eq", on); }
+                }
+
+                Rectangle { }
+
+                Select {
+                    model: SoundDlg.presets;
+                    current-index: SoundDlg.preset;
+                    label: "Preset";
+                    width: 10.625rem;
+                    selected(i) => { Logic.dlg-int("fx-preset", i); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 0.375rem;
+                alignment: center;
+
+                VerticalLayout {
+                    width: 1.5rem;
+                    alignment: start;
+                    spacing: 0.25rem;
+
+                    Rectangle {
+                        height: 0.75rem;
+                    }
+
+                    VerticalLayout {
+                        height: 8.75rem;
+
+                        Text {
+                            text: "+12";
+                            color: Theme.muted;
+                            font-size: 0.625rem;
+                            horizontal-alignment: right;
+                        }
+
+                        Rectangle { }
+
+                        Text {
+                            text: "0";
+                            color: Theme.muted;
+                            font-size: 0.625rem;
+                            horizontal-alignment: right;
+                        }
+
+                        Rectangle { }
+
+                        Text {
+                            text: "−12";
+                            color: Theme.muted;
+                            font-size: 0.625rem;
+                            horizontal-alignment: right;
+                        }
+                    }
+                }
+
+                for hz[i] in ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]: VerticalLayout {
+                    spacing: 0.25rem;
+                    alignment: start;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: (SoundDlg.bands[i] >= 0 ? "+" : "") + Math.round(SoundDlg.bands[i] * 10) / 10;
+                        color: Theme.muted;
+                        font-size: 0.625rem;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+
+                        VFader {
+                            value: SoundDlg.bands[i];
+                            on: SoundDlg.eq && SoundDlg.enabled;
+                            label: hz + " Hz";
+                            changed(v) => { Logic.dlg-band(i, v); }
+                        }
+                    }
+
+                    Text {
+                        text: hz;
+                        color: Theme.muted;
+                        font-size: 0.625rem;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 0.5rem;
+
+        Btn {
+            text: "Reset";
+            clicked => { Logic.dlg-action("fx-reset"); }
+        }
+
+        Rectangle { }
+
+        Btn {
+            text: "Done";
+            primary: true;
+            clicked => { SoundDlg.open = false; }
+        }
+    }
+}
+
+component SmartDialog inherits Modal {
+    label: "Smart playlist";
+    panel-max: 41.25rem;
+    dismissed => { Logic.dlg-action("smart-cancel"); }
+
+    Heading {
+        text: "Smart playlist";
+    }
+
+    HorizontalLayout {
+        spacing: 0.5rem;
+
+        LineEdit {
+            placeholder: "Name";
+            label: "Name";
+            text <=> SmartDlg.name;
+            horizontal-stretch: 1;
+        }
+
+        Select {
+            model: SmartDlg.presets;
+            current-index: SmartDlg.preset;
+            label: "Preset";
+            width: 11.875rem;
+            selected(i) => { Logic.dlg-int("smart-preset", i); }
+        }
+    }
+
+    ScrollView {
+        height: min(18.75rem, max(root.height - 22rem, 7rem));
+        viewport-width: self.width;
+
+        VerticalLayout {
+            spacing: 0.5rem;
+            alignment: start;
+            padding-right: 0.5rem;
+            for r[i] in SmartDlg.rules: HorizontalLayout {
+                spacing: 0.5rem;
+
+                Select {
+                    model: SmartDlg.field-labels;
+                    current-index: r.field;
+                    label: "Field";
+                    width: 11.875rem;
+                    selected(f) => { Logic.dlg-rule(i, "field", f, ""); }
+                }
+
+                Select {
+                    model: Dlg.smart-op-labels(r.field);
+                    current-index: r.op;
+                    label: "Operator";
+                    width: 11.875rem;
+                    selected(o) => { Logic.dlg-rule(i, "op", o, ""); }
+                }
+
+                LineEdit {
+                    text: r.value;
+                    label: "Value";
+                    horizontal-stretch: 1;
+                    edited(t) => { Logic.dlg-rule(i, "value", 0, t); }
+                }
+
+                IconButton {
+                    icon: Ic.close;
+                    tip: "Remove the rule";
+                    size: 2rem;
+                    clicked => { Logic.dlg-rule(i, "remove", 0, ""); }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 0.75rem;
+        alignment: start;
+
+        Btn {
+            text: "Add a rule";
+            clicked => { Logic.dlg-action("smart-add-rule"); }
+        }
+
+        Switch {
+            text: "Match any rule";
+            checked: SmartDlg.match-any;
+            toggled(on) => { Logic.dlg-bool("smart-match-any", on); }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 0.625rem;
+        alignment: start;
+
+        Text {
+            text: "Sort by";
+            color: Theme.muted;
+            font-size: 0.8125rem;
+            vertical-alignment: center;
+        }
+
+        Select {
+            model: SmartDlg.field-labels;
+            current-index: SmartDlg.sort-field;
+            label: "Sort by";
+            width: 11.875rem;
+            selected(i) => { Logic.dlg-int("smart-sort", i); }
+        }
+
+        Switch {
+            text: "Descending";
+            checked: SmartDlg.desc;
+            toggled(on) => { Logic.dlg-bool("smart-desc", on); }
+        }
+
+        Text {
+            text: "Limit";
+            color: Theme.muted;
+            font-size: 0.8125rem;
+            vertical-alignment: center;
+        }
+
+        LineEdit {
+            placeholder: "0 = all";
+            label: "Limit";
+            width: 5rem;
+            text <=> SmartDlg.limit;
+            edited(t) => { Logic.dlg-text("smart-limit", t); }
+        }
+    }
+
+    Text {
+        text: SmartDlg.summary;
+        color: Theme.muted;
+        font-size: 0.75rem;
+        wrap: word-wrap;
+    }
+
+    Buttons {
+        Btn {
+            text: "Cancel";
+            clicked => { Logic.dlg-action("smart-cancel"); }
+        }
+
+        Btn {
+            text: "Save";
+            primary: true;
+            clicked => { Logic.dlg-action("smart-save"); }
+        }
+    }
+}
+
+component ExportDialog inherits Modal {
+    label: "Convert";
+    panel-max: 32.5rem;
+    pad: 1.25rem;
+    dismissed => { ExportDlg.open = false; }
+
+    Heading {
+        text: ExportDlg.heading;
+    }
+
+    HorizontalLayout {
+        spacing: 0.75rem;
+
+        Text {
+            text: "Folder";
+            width: 3.75rem;
+            color: Theme.text;
+            font-size: 0.8125rem;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: ExportDlg.folder;
+            color: Theme.muted;
+            font-size: 0.8125rem;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        Btn {
+            text: "Choose…";
+            clicked => { Logic.dlg-action("export-choose"); }
+        }
+    }
+
+    Text {
+        text: "Quality";
+        color: Theme.text;
+        font-weight: 600;
+        font-size: 0.8125rem;
+    }
+
+    VerticalLayout {
+        spacing: 0.5rem;
+
+        Radio {
+            text: "Best (VBR, about 245 kbit/s)";
+            selected: ExportDlg.quality == 0;
+            picked => { ExportDlg.quality = 0; }
+        }
+
+        Radio {
+            text: "High (VBR, about 190 kbit/s)";
+            selected: ExportDlg.quality == 1;
+            picked => { ExportDlg.quality = 1; }
+        }
+
+        Radio {
+            text: "Smaller (VBR, about 130 kbit/s)";
+            selected: ExportDlg.quality == 2;
+            picked => { ExportDlg.quality = 2; }
+        }
+
+        Radio {
+            text: "Constant 320 kbit/s";
+            selected: ExportDlg.quality == 3;
+            picked => { ExportDlg.quality = 3; }
+        }
+    }
+
+    Check {
+        text: "Replace files that already exist";
+        checked: ExportDlg.replace;
+        toggled(on) => { ExportDlg.replace = on; }
+    }
+
+    Text {
+        text: "Endless tunes stop after 15 minutes with a fade-out. Sound effects are not applied: the MP3s have the songs as they are.";
+        color: Theme.muted;
+        font-size: 0.75rem;
+        wrap: word-wrap;
+    }
+
+    Buttons {
+        Btn {
+            text: "Cancel";
+            clicked => { ExportDlg.open = false; }
+        }
+
+        Btn {
+            text: "Convert";
+            primary: true;
+            clicked => { Logic.dlg-action("export-run"); }
+        }
+    }
+}
+
+/// All the dialogs, over the window.
+export component Dialogs inherits Rectangle {
+    background: transparent;
+    if NameDlg.open: NameDialog { }
+    if ConfirmDlg.open: ConfirmDialog { }
+    if CoverDlg.open: CoverDialog { }
+    if InfoDlg.open: InfoDialog { }
+    if AboutDlg.open: AboutDialog { }
+    if SettingsDlg.open: SettingsDialog { }
+    if SoundDlg.open: SoundDialog { }
+    if SmartDlg.open: SmartDialog { }
+    if ExportDlg.open: ExportDialog { }
+}

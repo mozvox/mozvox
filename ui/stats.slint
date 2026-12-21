@@ -1,0 +1,310 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Ic } from "icons.slint";
+import { Icon, IconButton, Segmented, Tip } from "widgets.slint";
+import { App, Logic, RankItem, BarItem } from "state.slint";
+
+component Tile inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    horizontal-stretch: 1;
+    min-width: 0;
+    height: 4rem;
+    border-radius: 0.625rem;
+    background: Theme.surface;
+
+    VerticalLayout {
+        padding-left: 1rem;
+        padding-right: 1rem;
+        alignment: center;
+        spacing: 0.125rem;
+
+        Text {
+            text: root.value;
+            color: Theme.text;
+            font-size: 1.375rem;
+            font-weight: 700;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.label;
+            color: Theme.muted;
+            font-size: 0.75rem;
+        }
+    }
+}
+
+/// A bar of a chart, with what it stands for shown while the pointer is on it.
+component Bar inherits Rectangle {
+    in property <BarItem> item;
+    in property <length> full: 7.5rem;
+    horizontal-stretch: 1;
+    min-width: 0;
+    background: transparent;
+    property <length> bar-h: Math.max(2px, item.frac * full);
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: root.bar-h;
+        border-top-left-radius: 2px;
+        border-top-right-radius: 2px;
+        background: touch.has-hover ? Theme.chart.brighter(0.2) : Theme.chart;
+    }
+
+    property <bool> tip-shown;
+
+    touch := TouchArea {
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.tip-shown = false;
+                Tip.hide();
+            }
+        }
+    }
+
+    Timer {
+        interval: 500ms;
+        running: touch.has-hover && !root.tip-shown;
+        triggered => {
+            root.tip-shown = true;
+            Tip.show(root.item.tip, touch.absolute-position.x + touch.mouse-x, touch.absolute-position.y + touch.mouse-y);
+        }
+    }
+}
+
+component Ranked inherits Rectangle {
+    in property <string> title;
+    in property <[RankItem]> items;
+    in property <string> empty: "Nothing yet";
+    horizontal-stretch: 1;
+    min-width: 0;
+    border-radius: 0.625rem;
+    background: Theme.surface;
+    height: col.preferred-height;
+
+    col := VerticalLayout {
+        padding: 1rem;
+        padding-top: 0.875rem;
+        spacing: 0.25rem;
+
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-weight: 600;
+            font-size: 0.875rem;
+        }
+
+        Rectangle {
+            height: 0.25rem;
+        }
+
+        if root.items.length == 0: Text {
+            text: root.empty;
+            color: Theme.muted;
+            font-size: 0.8125rem;
+        }
+        for it[i] in root.items: Rectangle {
+            height: 1.75rem;
+            border-radius: 0.375rem;
+            background: touch.has-hover ? Theme.hover : transparent;
+
+            HorizontalLayout {
+                padding-left: 0.25rem;
+                padding-right: 0.25rem;
+                spacing: 0.5rem;
+
+                Text {
+                    text: i + 1;
+                    width: 1.25rem;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: it.name;
+                    color: Theme.text;
+                    font-size: 0.8125rem;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                Text {
+                    text: it.trailing;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                }
+            }
+
+            touch := TouchArea {
+                mouse-cursor: it.path != "" ? MouseCursor.pointer : MouseCursor.default;
+                clicked => { if (it.path != "") { Logic.open-path(it.path); } }
+            }
+        }
+    }
+}
+
+/// The listening statistics page.
+export component StatsPage inherits ScrollView {
+    VerticalLayout {
+        padding: 1.25rem;
+        spacing: 1rem;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: 0.75rem;
+
+            IconButton {
+                icon: Ic.chevron-l;
+                tip: "Back to Home";
+                size: 2rem;
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.back-to-home(); }
+            }
+
+            Text {
+                text: "Statistics";
+                color: Theme.text;
+                font-size: 1.25rem;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
+            Segmented {
+                model: ["Week", "Month", "Year", "All time"];
+                current-index: App.stats-period;
+                selected(i) => {
+                    App.stats-period = i;
+                    Logic.stats-period-changed(i);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 0.75rem;
+
+            Tile {
+                label: "Listened";
+                value: App.stat-listened;
+            }
+
+            Tile {
+                label: "Plays";
+                value: App.stat-plays;
+            }
+
+            Tile {
+                label: "Different tracks";
+                value: App.stat-tracks;
+            }
+
+            Tile {
+                label: "Skip rate";
+                value: App.stat-skip-rate;
+            }
+        }
+
+        Rectangle {
+            border-radius: 0.625rem;
+            background: Theme.surface;
+            height: days.preferred-height;
+
+            days := VerticalLayout {
+                padding: 1rem;
+                padding-top: 0.875rem;
+                spacing: 0.5rem;
+
+                Text {
+                    text: "Listening time";
+                    color: Theme.text;
+                    font-weight: 600;
+                    font-size: 0.875rem;
+                }
+
+                HorizontalLayout {
+                    height: 7.5rem;
+                    spacing: 2px;
+                    for b in App.stat-days: Bar {
+                        item: b;
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            border-radius: 0.625rem;
+            background: Theme.surface;
+            height: hours.preferred-height;
+
+            hours := VerticalLayout {
+                padding: 1rem;
+                padding-top: 0.875rem;
+                spacing: 0.5rem;
+
+                HorizontalLayout {
+                    Text {
+                        text: "Listening by hour";
+                        color: Theme.text;
+                        font-weight: 600;
+                        font-size: 0.875rem;
+                        horizontal-stretch: 1;
+                    }
+
+                    Text {
+                        text: App.stat-best-hour;
+                        color: Theme.muted;
+                        font-size: 0.75rem;
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 5.625rem;
+                    spacing: 3px;
+                    for b in App.stat-hours: Bar {
+                        item: b;
+                        full: 5.625rem;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 3px;
+                    for h in 24: Text {
+                        text: mod(h, 3) == 0 ? h : "";
+                        horizontal-stretch: 1;
+                        min-width: 0;
+                        horizontal-alignment: center;
+                        color: Theme.muted;
+                        font-size: 0.6875rem;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 0.75rem;
+
+            Ranked {
+                title: "Top tracks";
+                items: App.stat-top-tracks;
+                vertical-stretch: 0;
+            }
+
+            Ranked {
+                title: "Most skipped";
+                items: App.stat-most-skipped;
+                vertical-stretch: 0;
+            }
+
+            Ranked {
+                title: "Formats";
+                items: App.stat-formats;
+                vertical-stretch: 0;
+            }
+        }
+    }
+}

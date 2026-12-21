@@ -1,0 +1,18 @@
+{
+  "name": "Monokai",
+  "base": "dark",
+  "colors": {
+    "background": "#272822",
+    "surface": "#34352d",
+    "sidebar": "#1e1f1a",
+    "text": "#f8f8f2",
+    "muted": "#b3af98",
+    "accent": "#a6e22e",
+    "accent_text": "#272822",
+    "selection": "#49483e",
+    "hover": "#3e3d32",
+    "border": "#49483e",
+    "danger": "#f92672",
+    "chart": "#66d9ef"
+  }
+}

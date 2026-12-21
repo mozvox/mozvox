@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=mozvox
+Comment=Music player for tracker modules, chiptunes, game music and recorded audio
+Exec=mozvox %F
+Icon=mozvox
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;audio/mp4;audio/aac;audio/ogg;audio/flac;audio/x-wav;audio/x-aiff;audio/x-matroska;audio/webm;inode/directory;
+StartupWMClass=mozvox

@@ -1,0 +1,453 @@
+import { Theme } from "theme.slint";
+import { Ic, SmartIconPath } from "icons.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Icon, IconButton, Spinner } from "widgets.slint";
+import { App, Logic, PlaylistItem, Page } from "state.slint";
+
+/// The small play button at the end of a row, shown while the pointer is on the row.
+component PlayBadge inherits Rectangle {
+    in property <length> size: 1.375rem;
+    in property <string> tip: "Play";
+    out property <bool> has-hover: touch.has-hover;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: touch.has-hover ? Theme.text.transparentize(0.15) : Theme.text;
+    drop-shadow-blur: 4px;
+    drop-shadow-color: #00000059;
+    drop-shadow-offset-y: 1px;
+
+    Icon {
+        d: Ic.play;
+        size: root.size * 0.6;
+        color: Theme.background;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// An entry of the navigation: Home, Library, Queue, Favorites.
+component NavItem inherits Rectangle {
+    in property <string> view;
+    in property <string> icon;
+    in property <string> label;
+    in property <string> trailing;
+    in property <bool> playable: false;
+    in property <bool> active;
+    in property <bool> rail;
+    height: 2rem;
+    border-radius: 0.375rem;
+    background: active ? Theme.selection : touch.has-hover || badge.has-hover ? Theme.side-hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.label;
+    accessible-item-selected: root.active;
+    accessible-action-default => { Logic.pick-view(root.view); }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { Logic.pick-view(root.view); }
+    }
+
+    HorizontalLayout {
+        padding-left: root.rail ? 0 : 0.625rem;
+        padding-right: root.rail ? 0 : 0.625rem;
+        spacing: 0.75rem;
+        alignment: root.rail ? center : start;
+
+        Icon {
+            d: root.icon;
+            size: 1.125rem;
+            color: root.active ? Theme.accent : Theme.text;
+            y: (parent.height - self.height) / 2;
+        }
+
+        if !root.rail: Text {
+            text: root.label;
+            color: root.active ? Theme.accent : Theme.text;
+            font-size: 0.8125rem;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if !root.rail && root.trailing != "": Text {
+            text: root.trailing;
+            color: Theme.muted;
+            font-size: 0.75rem;
+            vertical-alignment: center;
+        }
+    }
+
+    badge := PlayBadge {
+        visible: !root.rail && root.playable && (touch.has-hover || badge.has-hover);
+        x: parent.width - self.width - 0.5rem;
+        y: (parent.height - self.height) / 2;
+        clicked => { Logic.play-view(root.view); }
+    }
+
+    @children
+}
+
+/// A playlist in the sidebar, with its thumbnail. It is also where tracks and files are dropped,
+/// and what is dragged to put the playlists in another order.
+component PlaylistRow inherits Rectangle {
+    in property <PlaylistItem> pl;
+    in property <int> index;
+    in property <bool> rail;
+    in property <bool> active;
+    // Where the pointer is over the row while something is dragged: 0 above, 1 on it, 2 below.
+    property <int> zone: 1;
+    height: 2rem;
+    border-radius: 0.375rem;
+    background: drop.has-drag && root.zone == 1 ? Theme.selection : active ? Theme.selection : touch.has-hover || badge.has-hover ? Theme.side-hover : transparent;
+    border-width: drop.has-drag && root.zone == 1 ? 1px : 0;
+    border-color: Theme.accent;
+    accessible-role: list-item;
+    accessible-label: root.pl.name;
+    accessible-item-selected: root.active;
+    accessible-action-default => { Logic.pick-view("pl:" + root.pl.id); }
+
+    DragArea {
+        data: Logic.playlist-drag-data(root.index);
+        allow-move: true;
+
+        touch := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { Logic.pick-view("pl:" + root.pl.id); }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: root.rail ? 0 : 0.625rem;
+        padding-right: root.rail ? 0 : 0.625rem;
+        spacing: 0.75rem;
+        alignment: root.rail ? center : start;
+
+        Rectangle {
+            width: root.rail ? 1.625rem : 1.375rem;
+            height: self.width;
+            y: (parent.height - self.height) / 2;
+            border-radius: 0.375rem;
+            background: Theme.surface;
+            clip: true;
+            if root.pl.has-thumb: Image {
+                source: root.pl.thumb;
+                image-fit: cover;
+                width: 100%;
+                height: 100%;
+            }
+            if !root.pl.has-thumb: Text {
+                text: root.pl.initial;
+                color: Theme.text;
+                font-weight: 700;
+                font-size: root.rail ? 1rem : 0.75rem;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.active: Rectangle {
+                border-radius: 0.375rem;
+                border-width: 2px;
+                border-color: Theme.accent;
+            }
+        }
+
+        if !root.rail: Text {
+            text: root.pl.name;
+            color: root.active ? Theme.accent : Theme.text;
+            font-size: 0.8125rem;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if !root.rail && root.pl.smart: SmartIconPath {
+            width: 1rem;
+            height: 1rem;
+            tint: Theme.muted;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    badge := PlayBadge {
+        visible: !root.rail && (touch.has-hover || badge.has-hover);
+        x: parent.width - self.width - 0.5rem;
+        y: (parent.height - self.height) / 2;
+        clicked => { Logic.play-view("pl:" + root.pl.id); }
+    }
+
+    // The line where a dragged playlist, or a playlist made of dropped files, would go.
+    if drop.has-drag && root.zone == 0: Rectangle {
+        y: -1px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.accent;
+        z: 5;
+    }
+    if drop.has-drag && root.zone == 2: Rectangle {
+        y: parent.height - 1px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.accent;
+        z: 5;
+    }
+
+    drop := DropArea {
+        can-drop(e) => {
+            root.zone = e.position.y < root.height * 0.28 ? 0 : e.position.y > root.height * 0.72 ? 2 : 1;
+            Logic.can-drop-sidebar(e.data, root.zone, root.pl.smart)
+        }
+        dropped(e) => {
+            Logic.dropped-sidebar(e.data, root.index, root.zone, e.proposed-action);
+            DragAction.copy
+        }
+    }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Play";
+                activated => { Logic.playlist-menu(root.index, "play"); }
+            }
+
+            MenuItem {
+                title: "Add to queue";
+                activated => { Logic.playlist-menu(root.index, "enqueue"); }
+            }
+
+            MenuItem {
+                title: "Rename…";
+                activated => { Logic.playlist-menu(root.index, "rename"); }
+            }
+
+            MenuItem {
+                title: "Export as M3U…";
+                activated => { Logic.playlist-menu(root.index, "export"); }
+            }
+
+            if App.can-convert: MenuItem {
+                title: "Convert to MP3…";
+                activated => { Logic.playlist-menu(root.index, "convert"); }
+            }
+
+            if root.pl.smart: MenuItem {
+                title: "Edit rules…";
+                activated => { Logic.playlist-menu(root.index, "edit-rules"); }
+            }
+            MenuSeparator { }
+
+            MenuItem {
+                title: "Delete";
+                activated => { Logic.playlist-menu(root.index, "delete"); }
+            }
+        }
+    }
+}
+
+/// The navigation: views and playlists. As a rail it shows icons and the playlists' pictures only.
+export component Sidebar inherits Rectangle {
+    in property <bool> rail;
+    background: Theme.sidebar;
+    clip: true;
+    // A thin rule on the right edge sets the sidebar apart from the page.
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border;
+        z: 3;
+    }
+
+    VerticalLayout {
+        padding-top: 0.375rem;
+        padding-bottom: 0.375rem;
+        spacing: 0;
+        for it[i] in [
+            { view: "home", icon: Ic.home, label: "Home", trailing: "", playable: false },
+            {
+                view: "library",
+                icon: Ic.music,
+                label: "Library",
+                trailing: App.library-count,
+                playable: true
+            },
+            {
+                view: "queue",
+                icon: Ic.queue,
+                label: "Queue",
+                trailing: App.queue-count,
+                playable: false
+            },
+            { view: "favorites", icon: Ic.heart, label: "Favorites", trailing: "", playable: true },
+        ]: Rectangle {
+            height: 2rem;
+            background: transparent;
+
+            NavItem {
+                x: root.rail ? 0.75rem : 0.5rem;
+                width: parent.width - (root.rail ? 1.5rem : 1rem);
+                view: it.view;
+                icon: it.icon;
+                label: it.label;
+                trailing: it.trailing;
+                playable: it.playable;
+                rail: root.rail;
+                active: App.view == it.view || (it.view == "home" && App.view == "stats");
+            }
+        }
+        // The heading of the playlists; in the rail a rule takes its room.
+        Rectangle {
+            height: 2rem;
+            background: transparent;
+            if !root.rail: HorizontalLayout {
+                padding-left: 1.125rem;
+                padding-right: 0.5rem;
+                padding-top: 0.5rem;
+
+                Text {
+                    text: "PLAYLISTS";
+                    color: Theme.muted;
+                    font-size: 0.6875rem;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+
+                IconButton {
+                    icon: Ic.plus;
+                    tip: "New playlist";
+                    size: 1.375rem;
+                    icon-size: 1rem;
+                    y: (parent.height - self.height) / 2 + 0.25rem;
+                    clicked => { Logic.new-playlist(); }
+                }
+            }
+            if root.rail: Rectangle {
+                x: 1rem;
+                width: parent.width - 2rem;
+                y: parent.height / 2;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                alignment: start;
+                for pl[i] in App.playlists: Rectangle {
+                    height: 2rem;
+                    background: transparent;
+
+                    PlaylistRow {
+                        x: root.rail ? 0.75rem : 0.5rem;
+                        width: parent.width - (root.rail ? 1.5rem : 1rem);
+                        pl: pl;
+                        index: i;
+                        rail: root.rail;
+                        active: App.view == "pl:" + pl.id;
+                    }
+                }
+                if root.rail: Rectangle {
+                    height: 2.25rem;
+                    background: transparent;
+
+                    IconButton {
+                        icon: Ic.plus;
+                        tip: "New playlist";
+                        clicked => { Logic.new-playlist(); }
+                    }
+                }
+            // Below the last playlist: where a drop becomes the last one.
+            Rectangle {
+                    height: 2.25rem;
+                    background: transparent;
+
+                    tail := DropArea {
+                        can-drop(e) => { Logic.can-drop-sidebar(e.data, 2, false) }
+                        dropped(e) => {
+                            Logic.dropped-sidebar(e.data, App.playlists.length, 0, e.proposed-action);
+                            DragAction.copy
+                        }
+                    }
+
+                    if tail.has-drag: Rectangle {
+                        y: 0;
+                        x: 0.5rem;
+                        width: parent.width - 1rem;
+                        height: 2px;
+                        background: Theme.accent;
+                    }
+                }
+            }
+        }
+
+        if App.convert-text != "": Rectangle {
+            height: 2.5rem;
+            background: transparent;
+
+            HorizontalLayout {
+                padding: 0.5rem;
+                spacing: 0.5rem;
+                alignment: center;
+
+                Spinner {
+                    y: (parent.height - self.height) / 2;
+                }
+
+                if !root.rail: Text {
+                    text: App.convert-text;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if !root.rail: IconButton {
+                    icon: Ic.close;
+                    tip: "Cancel the conversion";
+                    size: 1.5rem;
+                    icon-size: 1rem;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { Logic.cancel-convert(); }
+                }
+            }
+        }
+        if App.scan-text != "": Rectangle {
+            height: 2.5rem;
+            background: transparent;
+
+            HorizontalLayout {
+                padding: 0.5rem;
+                spacing: 0.5rem;
+                alignment: center;
+
+                Spinner {
+                    y: (parent.height - self.height) / 2;
+                }
+
+                if !root.rail: Text {
+                    text: App.scan-text;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if !root.rail: IconButton {
+                    icon: Ic.close;
+                    tip: "Cancel the scan";
+                    size: 1.5rem;
+                    icon-size: 1rem;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { Logic.cancel-scan(); }
+                }
+            }
+        }
+    }
+}

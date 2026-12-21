@@ -1,0 +1,18 @@
+{
+  "name": "Solarized Light",
+  "base": "light",
+  "colors": {
+    "background": "#fdf6e3",
+    "surface": "#eee8d5",
+    "sidebar": "#f5eedb",
+    "text": "#073642",
+    "muted": "#4d6168",
+    "accent": "#1c6aa0",
+    "accent_text": "#fdf6e3",
+    "selection": "#e4dcc4",
+    "hover": "#f3ecd8",
+    "border": "#ddd6c1",
+    "danger": "#b8201e",
+    "chart": "#268bd2"
+  }
+}

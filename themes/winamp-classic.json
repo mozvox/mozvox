@@ -1,0 +1,19 @@
+{
+  "name": "Winamp Classic",
+  "base": "dark",
+  "sidebar_width": 200,
+  "colors": {
+    "background": "#14141c",
+    "surface": "#23233a",
+    "sidebar": "#0c0c12",
+    "text": "#00e000",
+    "muted": "#6fbf6f",
+    "accent": "#00e000",
+    "accent_text": "#000000",
+    "selection": "#1f3a1f",
+    "hover": "#1c1c2a",
+    "border": "#3a3a55",
+    "danger": "#ff4040",
+    "chart": "#00e000"
+  }
+}

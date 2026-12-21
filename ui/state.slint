@@ -1,0 +1,287 @@
+// What the Rust side tells the window (`App`) and what the window asks of it
+// (`Logic`). The window keeps no state of its own beyond what the pointer is doing.
+
+/// One line of a track list.
+export struct Row {
+    key: string,
+    path: string,
+    /// The place in the queue or playlist; -1 in the library.
+    idx: int,
+    title: string,
+    subtitle: string,
+    /// The list's extra column.
+    extra: string,
+    length: string,
+    track-no: string,
+    fav: bool,
+    lyrics: bool,
+    selected: bool,
+    has-cover: bool,
+    cover: image,
+}
+
+/// A playlist of the sidebar.
+export struct PlaylistItem {
+    id: string,
+    name: string,
+    /// The name cut to fit a menu.
+    menu-name: string,
+    initial: string,
+    smart: bool,
+    has-thumb: bool,
+    thumb: image,
+}
+
+/// A card of the home page.
+export struct HomeCard {
+    id: string,
+    name: string,
+    desc: string,
+    status: string,
+    ready: bool,
+    has-thumb: bool,
+    no-thumb: bool,
+    thumb: image,
+}
+
+export struct HomeGroup {
+    name: string,
+    cards: [HomeCard],
+}
+
+/// A ranked entry of the statistics page.
+export struct RankItem {
+    path: string,
+    name: string,
+    trailing: string,
+}
+
+export struct BarItem {
+    /// 0..1 of the tallest.
+    frac: float,
+    tip: string,
+}
+
+export struct LyricWord {
+    text: string,
+    at: float,
+}
+
+export struct LyricLine {
+    text: string,
+    /// Seconds; negative when the lyrics are not synced.
+    at: float,
+    words: [LyricWord],
+}
+
+/// Key and value of the track details.
+export struct KeyValue {
+    key: string,
+    value: string,
+}
+
+export struct SmartRule {
+    field: int,
+    op: int,
+    value: string,
+}
+
+export enum Page { library, home, queue, favorites, stats, playlist, preset }
+
+export global App {
+    // Navigation and the track list.
+    in-out property <string> view: "library";
+    in property <Page> page: Page.library;
+    in property <string> view-title;
+    in property <string> view-desc;
+    in-out property <string> query;
+    in property <[Row]> rows;
+    in property <string> empty-text;
+    in property <bool> empty-library;
+    in property <bool> hide-header: true;
+    in property <string> sort-key;
+    in property <bool> sort-desc;
+    in property <string> column-key: "format";
+    in property <string> column-label: "Format";
+    in property <int> extra-chars;
+    in property <bool> reorderable;
+    in property <bool> removable;
+    in property <int> drop-line: -1;
+    in property <string> search-placeholder: "Search the library";
+    in property <bool> view-has-add-all;
+    // MP3 export needs the mozvox-core library.
+    in property <bool> can-convert;
+    in property <bool> view-is-playlist;
+    in property <bool> view-is-library;
+    in property <bool> view-is-queue;
+
+    // The sidebar.
+    in property <[PlaylistItem]> playlists;
+    in property <string> library-count;
+    in property <string> queue-count;
+    in property <string> scan-text;
+    in property <string> convert-text;
+    in-out property <bool> sidebar-collapsed;
+    /// In units of the font size (rem).
+    in-out property <float> sidebar-rem: 14.5;
+    in property <int> drop-into: -1;
+    in property <int> drop-before: -1;
+
+    // What is playing.
+    in property <bool> has-now;
+    in property <string> now-title: "Nothing playing";
+    in property <string> now-subtitle;
+    in property <string> now-path;
+    in property <int> now-idx: -1;
+    in property <bool> has-cover;
+    in property <image> now-cover;
+    in property <bool> now-fav;
+    in property <bool> now-has-lyrics;
+    in property <bool> playing;
+    in property <string> loading-text;
+    in property <string> pos-text: "0:00";
+    in property <string> dur-text: "0:00";
+    in-out property <float> seek-value;
+    in property <bool> seek-enabled;
+    in property <float> pos-seconds;
+    in property <float> duration-seconds;
+    in-out property <float> volume: 1;
+    in property <float> volume-max: 1;
+    in property <bool> muted;
+    in property <string> repeat: "off";
+    in property <bool> shuffle;
+    in property <bool> fx-on;
+    in property <string> volume-text: "100%";
+
+    // Lyrics.
+    in-out property <bool> lyrics-open;
+    in-out property <bool> lyrics-full;
+    in-out property <bool> lyrics-follow: true;
+    in property <[LyricLine]> lyrics;
+    in property <bool> lyrics-synced;
+    in property <bool> lyrics-has-words;
+    in property <int> lyrics-current: -1;
+    in-out property <float> lyrics-rem: 21.25;
+
+    // Home and statistics.
+    in property <[HomeGroup]> home-groups;
+    in property <bool> home-has-stats;
+    in property <bool> home-busy;
+    in-out property <int> stats-period: 1;
+    in property <string> stat-listened;
+    in property <string> stat-plays;
+    in property <string> stat-tracks;
+    in property <string> stat-skip-rate;
+    in property <[BarItem]> stat-days;
+    in property <[BarItem]> stat-hours;
+    in property <string> stat-best-hour;
+    in property <[RankItem]> stat-top-tracks;
+    in property <[RankItem]> stat-most-skipped;
+    in property <[RankItem]> stat-formats;
+
+    // The window.
+    in property <string> toast;
+    in property <bool> toast-visible;
+    in-out property <bool> narrow;
+    in-out property <bool> mini;
+    in-out property <bool> window-active: true;
+    in-out property <bool> keys-focused: true;
+    in-out property <bool> search-focused;
+    in-out property <bool> drawer-open;
+    in-out property <float> zoom: 1;
+}
+
+export global Logic {
+    // Navigation.
+    callback pick-view(string);
+    callback back-to-home();
+    callback query-changed(string);
+    callback sort-by(string);
+    callback toggle-sidebar();
+
+    // Track lists.
+    callback row-pressed(int, bool, bool);
+    callback row-clicked(int);
+    callback row-activated(int);
+    callback row-cover-needed(int);
+    callback row-menu(int, string, int);
+    callback toggle-fav(int);
+    callback remove-selected();
+    callback activate-selection();
+    callback select-move(int, bool);
+    callback rows-moved-to(int);
+    pure callback drag-data(int) -> data-transfer;
+    callback add-folder();
+    callback rescan();
+    callback play-all();
+    callback queue-all();
+    callback save-queue();
+    callback clear-queue();
+    callback rename-view();
+    callback delete-view();
+    callback reveal-playing();
+
+    // Sidebar playlists.
+    callback play-view(string);
+    callback playlist-menu(int, string);
+    callback new-playlist();
+    callback cancel-scan();
+    callback cancel-convert();
+    pure callback playlist-drag-data(int) -> data-transfer;
+    pure callback can-drop-sidebar(data-transfer, int, bool) -> DragAction;
+    callback dropped-sidebar(data-transfer, int, int, DragAction);
+    pure callback can-drop-window(data-transfer) -> DragAction;
+    callback dropped-window(data-transfer);
+
+    // The player.
+    callback toggle-play();
+    callback previous();
+    callback next();
+    callback seek-fraction(float);
+    callback seek-by(float);
+    callback set-volume(float);
+    callback volume-wheel(float);
+    callback toggle-mute();
+    callback cycle-repeat();
+    callback toggle-shuffle();
+    callback toggle-now-fav();
+    callback show-playing();
+    callback now-details();
+    callback copy-now-path();
+    callback open-cover();
+
+    // Lyrics.
+    callback toggle-lyrics();
+    callback seek-to-seconds(float);
+    callback copy-lyrics();
+    callback save-lyrics();
+    callback lyrics-width-changed(float);
+    callback lyrics-layout(bool);
+
+    // Home and statistics.
+    callback open-stats();
+    callback refresh-home();
+    callback play-card(string);
+    callback open-card(string);
+    callback open-path(string);
+    callback stats-period-changed(int);
+
+    // Dialogs: changes and actions, keyed by name.
+    callback dlg-action(string);
+    callback dlg-bool(string, bool);
+    callback dlg-int(string, int);
+    callback dlg-float(string, float);
+    callback dlg-text(string, string);
+    callback dlg-band(int, float);
+    callback dlg-rule(int, string, int, string);
+
+    // Window.
+    callback sidebar-width-changed(float);
+    callback open-settings();
+    callback open-sound();
+    callback open-about();
+    callback quit();
+    callback focus-search-requested();
+    callback paste-files();
+    callback dismiss-toast();
+}

@@ -1,0 +1,24 @@
+{
+  "name": "Redmond",
+  "base": "light",
+  "sidebar_width": 210,
+  "font_size": 13,
+  "colors": {
+    "background": "#ffffff",
+    "surface": "#c0c0c0",
+    "sidebar": "#c0c0c0",
+    "text": "#000000",
+    "muted": "#404040",
+    "accent": "#000080",
+    "accent_text": "#ffffff",
+    "selection": "#c8d4ee",
+    "hover": "#e6e6e6",
+    "border": "#808080",
+    "scrim": "#00000055",
+    "danger": "#c00000",
+    "chart": "#000080",
+    "lyrics_line": "#000000",
+    "lyrics_word": "#000080",
+    "lyrics_text": "#404040"
+  }
+}

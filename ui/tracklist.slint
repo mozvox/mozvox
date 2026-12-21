@@ -1,0 +1,431 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Ic } from "icons.slint";
+import { Icon, IconButton, Btn, Spinner } from "widgets.slint";
+import { App, Logic, Row, Page } from "state.slint";
+
+/// One line of a track list.
+component TrackRow inherits Rectangle {
+    in property <Row> item;
+    in property <int> index;
+    in property <bool> wide;
+    in property <length> extra-width;
+    property <bool> current: App.now-path == item.path && ((!App.view-is-queue && !App.view-is-playlist) || App.now-idx == item.idx || item.idx < 0);
+    property <bool> hovered: touch.has-hover || like.has-hover;
+    height: 3rem;
+    background: item.selected ? Theme.selection : hovered ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: item.title;
+    accessible-item-selected: item.selected;
+    accessible-action-default => { Logic.row-activated(root.index); }
+    init => {
+        if (!root.item.has-cover) { Logic.row-cover-needed(root.index); }
+    }
+
+    // The drop line while rows are dragged within the list.
+    if App.drop-line == root.index: Rectangle {
+        y: 0;
+        x: 0.5rem;
+        width: parent.width - 1rem;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.accent;
+        z: 5;
+    }
+
+    drag := DragArea {
+        data: Logic.drag-data(root.index);
+        allow-copy: true;
+        allow-move: true;
+        enabled: root.item.path != "";
+
+        touch := TouchArea {
+            mouse-cursor: MouseCursor.default;
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    Logic.row-pressed(root.index, e.modifiers.control, e.modifiers.shift);
+                }
+            }
+            clicked => { Logic.row-clicked(root.index); }
+            double-clicked => { Logic.row-activated(root.index); }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 1rem;
+        padding-right: 1rem;
+        spacing: 0.75rem;
+        // The number, or a play icon while the track is playing.
+        Rectangle {
+            width: 1.25rem;
+            background: transparent;
+            if root.current && App.playing: Icon {
+                d: Ic.play;
+                size: 0.875rem;
+                color: Theme.accent;
+                x: 0;
+            }
+            if !(root.current && App.playing): Text {
+                text: root.item.track-no;
+                color: Theme.muted;
+                font-size: 0.75rem;
+                vertical-alignment: center;
+                horizontal-alignment: left;
+            }
+        }
+
+        Rectangle {
+            width: 2.25rem;
+            height: 2.25rem;
+            y: (parent.height - self.height) / 2;
+            border-radius: 0.25rem;
+            background: Theme.surface;
+            clip: true;
+            if root.item.has-cover: Image {
+                source: root.item.cover;
+                image-fit: cover;
+                width: 100%;
+                height: 100%;
+            }
+            if !root.item.has-cover: Icon {
+                d: Ic.music;
+                size: 1.125rem;
+                color: Theme.muted;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 0.375rem;
+                alignment: start;
+
+                Text {
+                    text: root.item.title;
+                    color: root.current ? Theme.accent : Theme.text;
+                    font-size: 0.875rem;
+                    font-weight: root.current ? 600 : 400;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                    min-width: 0;
+                }
+
+                if root.item.lyrics: Icon {
+                    d: Ic.lyrics;
+                    size: 0.875rem;
+                    color: Theme.muted;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+
+            if root.item.subtitle != "": Text {
+                text: root.item.subtitle;
+                color: Theme.muted;
+                font-size: 0.75rem;
+                overflow: elide;
+            }
+        }
+
+        like := IconButton {
+            icon: root.item.fav ? Ic.heart : Ic.heart-off;
+            tip: "Like";
+            size: 2rem;
+            icon-size: 1.125rem;
+            icon-color: root.item.fav ? Theme.accent : Theme.muted;
+            opacity: root.item.fav || root.hovered ? 1 : 0;
+            y: (parent.height - self.height) / 2;
+            clicked => { Logic.toggle-fav(root.index); }
+        }
+
+        if root.wide: Text {
+            width: root.extra-width;
+            text: root.item.extra;
+            color: Theme.muted;
+            font-size: 0.8125rem;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 4rem;
+            text: root.item.length;
+            color: Theme.muted;
+            font-size: 0.8125rem;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    // Rows reorder by dropping on another item.
+    if App.reorderable: DropArea {
+        can-drop(e) => { e.proposed-action == DragAction.move || e.proposed-action == DragAction.copy ? DragAction.move : DragAction.none }
+        dropped(e) => {
+            Logic.rows-moved-to(e.position.y > root.height / 2 ? root.index + 1 : root.index);
+            DragAction.move
+        }
+    }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Play";
+                activated => { Logic.row-menu(root.index, "play", -1); }
+            }
+
+            MenuItem {
+                title: "Play next";
+                activated => { Logic.row-menu(root.index, "play-next", -1); }
+            }
+
+            MenuItem {
+                title: "Add to queue";
+                activated => { Logic.row-menu(root.index, "enqueue", -1); }
+            }
+
+            MenuSeparator { }
+
+            MenuItem {
+                title: root.item.fav ? "Remove from favorites" : "Like";
+                activated => { Logic.row-menu(root.index, "like", -1); }
+            }
+
+            Menu {
+                title: "Add to playlist";
+                for pl[p] in App.playlists: MenuItem {
+                    title: pl.menu-name;
+                    enabled: !pl.smart;
+                    activated => { Logic.row-menu(root.index, "add-to-playlist", p); }
+                }
+                MenuSeparator { }
+
+                MenuItem {
+                    title: "New playlist…";
+                    activated => { Logic.row-menu(root.index, "new-playlist", -1); }
+                }
+            }
+
+            if App.view-is-playlist: Menu {
+                title: "Move to playlist";
+                for pl[p] in App.playlists: MenuItem {
+                    title: pl.menu-name;
+                    enabled: !pl.smart;
+                    activated => { Logic.row-menu(root.index, "move-to-playlist", p); }
+                }
+            }
+            if App.removable: MenuItem {
+                title: "Remove";
+                activated => { Logic.row-menu(root.index, "remove", -1); }
+            }
+            MenuSeparator { }
+
+            if App.can-convert: MenuItem {
+                title: "Convert to MP3…";
+                activated => { Logic.row-menu(root.index, "convert", -1); }
+            }
+
+            MenuItem {
+                title: "Copy path";
+                activated => { Logic.row-menu(root.index, "copy-path", -1); }
+            }
+
+            MenuItem {
+                title: "Details";
+                activated => { Logic.row-menu(root.index, "details", -1); }
+            }
+        }
+    }
+}
+
+component HeadCell inherits Rectangle {
+    in property <string> key;
+    in property <string> label;
+    in property <bool> right: false;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 0.25rem;
+        alignment: root.right ? end : start;
+
+        Text {
+            text: root.label;
+            color: Theme.muted;
+            font-size: 0.75rem;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: App.sort-key == root.key ? (App.sort-desc ? "▼" : "▲") : "";
+            color: Theme.muted;
+            font-size: 0.5625rem;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { Logic.sort-by(root.key); }
+    }
+}
+
+/// The names of the columns; a click sorts by one.
+component Header inherits Rectangle {
+    in property <bool> wide;
+    in property <length> extra-width;
+    height: 2rem;
+    background: transparent;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 1rem;
+        padding-right: 1rem;
+        spacing: 0.75rem;
+
+        HeadCell {
+            width: 1.25rem;
+            key: "track";
+            label: "#";
+        }
+
+        Rectangle {
+            width: 2.25rem;
+        }
+
+        HeadCell {
+            key: "title";
+            label: "Title";
+            horizontal-stretch: 1;
+        }
+
+        Rectangle {
+            width: 2rem;
+        }
+
+        if root.wide: HeadCell {
+            width: root.extra-width;
+            key: App.column-key;
+            label: App.column-label;
+        }
+        HeadCell {
+            width: 4rem;
+            key: "length";
+            label: "Length";
+            right: true;
+        }
+    }
+}
+
+/// What a list with no rows says.
+component Empty inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 0.75rem;
+
+        Icon {
+            d: Ic.music;
+            size: 3rem;
+            color: Theme.muted;
+            x: (parent.width - self.width) / 2;
+        }
+
+        Text {
+            text: App.empty-text;
+            color: Theme.muted;
+            font-size: 0.875rem;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if App.empty-library: HorizontalLayout {
+            alignment: center;
+
+            Btn {
+                text: "Add a music folder";
+                primary: true;
+                clicked => { Logic.add-folder(); }
+            }
+        }
+        if App.empty-library: Text {
+            text: "or drop files and folders on the window";
+            color: Theme.muted;
+            font-size: 0.75rem;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+/// The banner of a home playlist's page: a way back, its name and how it is made.
+component PresetBanner inherits Rectangle {
+    height: 3.5rem;
+    background: Theme.surface;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 0.625rem;
+        padding-right: 1rem;
+        spacing: 0.5rem;
+
+        IconButton {
+            icon: Ic.chevron-l;
+            tip: "Back to Home";
+            size: 2rem;
+            y: (parent.height - self.height) / 2;
+            clicked => { Logic.back-to-home(); }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            Text {
+                text: App.view-title;
+                color: Theme.text;
+                font-weight: 600;
+                font-size: 0.875rem;
+                overflow: elide;
+            }
+
+            Text {
+                text: App.view-desc;
+                color: Theme.muted;
+                font-size: 0.75rem;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+/// The track list of a view, with its header.
+export component TrackList inherits Rectangle {
+    background: transparent;
+    in property <length> extra-width: 7rem;
+    in property <bool> wide;
+
+    VerticalLayout {
+        if App.page == Page.preset: PresetBanner { }
+        if !App.hide-header && App.rows.length > 0: Header {
+            wide: root.wide;
+            extra-width: root.extra-width;
+        }
+        if App.rows.length == 0: Empty { }
+        if App.rows.length > 0: list := ListView {
+            for row[i] in App.rows: TrackRow {
+                item: row;
+                index: i;
+                wide: root.wide;
+                extra-width: root.extra-width;
+            }
+        }
+    }
+}

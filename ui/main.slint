@@ -1,0 +1,411 @@
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Ic, LogoMark } from "icons.slint";
+import {
+    Icon,
+    IconButton,
+    LineEdit,
+    Btn,
+    Modal,
+    Heading,
+    Spinner,
+    Tip,
+    TipBubble,
+} from "widgets.slint";
+import { App, Logic, Page } from "state.slint";
+import { Sidebar } from "sidebar.slint";
+import { TrackList } from "tracklist.slint";
+import { PlayerBar } from "player.slint";
+import { HomePage } from "home.slint";
+import { StatsPage } from "stats.slint";
+import { LyricsView } from "lyrics.slint";
+import { Dialogs } from "dialogs.slint";
+export { Tray } from "tray.slint";
+
+export { Palette, Theme, Ic }
+export * from "state.slint";
+export {
+    NameDlg,
+    ConfirmDlg,
+    CoverDlg,
+    InfoDlg,
+    AboutDlg,
+    SettingsDlg,
+    SoundDlg,
+    SmartDlg,
+    ExportDlg,
+    Dlg,
+} from "dialogs.slint";
+
+/// A thin handle on the edge between two panes, dragged to resize one of them. It is placed
+/// over the panes (by `x`), so that it takes no room of its own.
+component Divider inherits Rectangle {
+    in property <bool> invert: false;
+    callback dragged(length);
+    callback reset();
+    width: 6px;
+    background: touch.has-hover || touch.pressed ? Theme.accent.transparentize(0.6) : transparent;
+    property <length> start-x;
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.col-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.start-x = self.mouse-x; }
+        }
+        moved => {
+            if (self.pressed) { root.dragged(root.invert ? root.start-x - self.mouse-x : self.mouse-x - root.start-x); }
+        }
+        double-clicked => { root.reset(); }
+    }
+}
+
+/// A button of the bar across the top.
+component BarButton inherits IconButton {
+    size: 2rem;
+}
+
+/// The bar across the top: the logo, the search and the buttons.
+component AppBar inherits Rectangle {
+    in property <bool> rail;
+    in property <length> side-width;
+    height: 2.75rem;
+    background: Theme.sidebar;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        // The logo. Under the pointer it turns into what a click does to the sidebar.
+        Rectangle {
+            width: root.rail ? 3.5rem : root.side-width;
+            background: transparent;
+
+            Rectangle {
+                x: root.rail ? (parent.width - self.width) / 2 : 0.625rem;
+                y: (parent.height - self.height) / 2;
+                width: 2.125rem;
+                height: 2.125rem;
+                border-radius: 0.5rem;
+                background: logo-touch.has-hover ? Theme.hover : transparent;
+                if !logo-touch.has-hover: LogoMark {
+                    width: 1.75rem;
+                    height: 1.75rem;
+                    tint: Theme.text;
+                }
+                if logo-touch.has-hover: Icon {
+                    d: root.rail ? Ic.chevron-r : Ic.chevron-l;
+                    size: 1.375rem;
+                }
+                logo-touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { Logic.toggle-sidebar(); }
+                }
+            }
+
+            if !root.rail: Text {
+                x: 3.5rem;
+                y: (parent.height - self.height) / 2;
+                text: "mozvox";
+                color: Theme.text;
+                font-size: 1.125rem;
+                font-weight: 700;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0;
+
+            search := LineEdit {
+                width: Math.min(parent.width - 1.5rem, 32.5rem);
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                height: 1.875rem;
+                placeholder: App.search-placeholder;
+                label: "Search";
+                text <=> App.query;
+                changed has-focus => {
+                    App.search-focused = self.has-focus;
+                    App.window-active = self.has-focus || App.keys-focused;
+                }
+                edited(t) => { Logic.query-changed(t); }
+                accepted(t) => { Logic.query-changed(t); }
+            }
+
+            if App.query != "": IconButton {
+                x: parent.width / 2 + Math.min(parent.width - 1.5rem, 32.5rem) / 2 - 2rem;
+                y: (parent.height - self.height) / 2;
+                size: 1.5rem;
+                icon-size: 1rem;
+                icon: Ic.close;
+                tip: "Clear";
+                clicked => {
+                    App.query = "";
+                    Logic.query-changed("");
+                }
+            }
+        }
+
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            padding-left: 0.375rem;
+            padding-right: 0.375rem;
+            spacing: 0;
+            alignment: end;
+            if App.view-is-library: BarButton {
+                icon: Ic.folder;
+                tip: "Add a music folder";
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.add-folder(); }
+            }
+            if App.view-is-library: BarButton {
+                icon: Ic.refresh;
+                tip: "Rescan the library";
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.rescan(); }
+            }
+            if App.view-is-queue: BarButton {
+                icon: Ic.plus;
+                tip: "Save the queue as a playlist";
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.save-queue(); }
+            }
+            if App.view-is-queue: BarButton {
+                icon: Ic.close;
+                tip: "Clear the queue";
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.clear-queue(); }
+            }
+            if App.view-has-add-all: BarButton {
+                icon: Ic.play;
+                tip: "Play all";
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.play-all(); }
+            }
+            if App.view-has-add-all: BarButton {
+                icon: Ic.queue;
+                tip: "Add all to the queue";
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.queue-all(); }
+            }
+            if App.view-is-playlist: BarButton {
+                icon: Ic.edit;
+                tip: "Rename the playlist";
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.rename-view(); }
+            }
+            if App.view-is-playlist: BarButton {
+                icon: Ic.trash;
+                tip: "Delete the playlist";
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.delete-view(); }
+            }
+            BarButton {
+                icon: Ic.settings;
+                tip: "Settings (Ctrl+,)";
+                y: (parent.height - self.height) / 2;
+                clicked => { Logic.open-settings(); }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    in property <string> win-title: "mozvox";
+    title: root.win-title;
+    icon: @image-url("../assets/mozvox-256.png");
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 520px;
+    min-height: 76px;
+    background: Theme.background;
+    default-font-size: 16px * App.zoom;
+    in-out property <bool> window-ready;
+
+    property <bool> rail: App.narrow || App.sidebar-collapsed;
+    property <length> side-width: rail ? 3.5rem : App.sidebar-rem * 1rem;
+    // The lyrics sit beside the page when there is room for both, else over it.
+    property <bool> lyrics-fits: root.width - root.side-width >= 22.5rem + 15rem;
+    property <bool> lyrics-side: App.lyrics-open && !App.lyrics-full && root.lyrics-fits;
+    property <bool> lyrics-overlay: App.lyrics-open && (App.lyrics-full || !root.lyrics-fits);
+    changed width => { App.narrow = self.width < 760px; }
+    changed height => { App.mini = self.height < 300px; }
+    init => {
+        App.narrow = self.width < 760px;
+        App.mini = self.height < 300px;
+    }
+
+    forward-focus: keys;
+
+    DropArea {
+        can-drop(e) => { Logic.can-drop-window(e.data) }
+        dropped(e) => {
+            Logic.dropped-window(e.data);
+            DragAction.copy
+        }
+
+        keys := FocusScope {
+            changed has-focus => {
+                App.keys-focused = self.has-focus;
+                App.window-active = self.has-focus || App.search-focused;
+            }
+            key-pressed(e) => {
+                if (e.modifiers.control) {
+                    if (e.text == Key.LeftArrow) { Logic.previous(); return accept; }
+                    if (e.text == Key.RightArrow) { Logic.next(); return accept; }
+                    if (e.text == Key.UpArrow) { Logic.volume-wheel(1); return accept; }
+                    if (e.text == Key.DownArrow) { Logic.volume-wheel(-1); return accept; }
+                    if (e.text == ",") { Logic.open-settings(); return accept; }
+                    if (e.text == "q") { Logic.quit(); return accept; }
+                    if (e.text == "f") { search-focus(); return accept; }
+                    if (e.text == "v") { Logic.paste-files(); return accept; }
+                    if (e.text == "1") { Logic.pick-view("home"); return accept; }
+                    if (e.text == "2") { Logic.pick-view("library"); return accept; }
+                    if (e.text == "3") { Logic.pick-view("queue"); return accept; }
+                    if (e.text == "4") { Logic.pick-view("favorites"); return accept; }
+                    return reject;
+                }
+                if (e.text == " ") { Logic.toggle-play(); return accept; }
+                if (e.text == Key.LeftArrow) { Logic.seek-by(-5); return accept; }
+                if (e.text == Key.RightArrow) { Logic.seek-by(5); return accept; }
+                if (e.text == Key.UpArrow) { Logic.select-move(-1, e.modifiers.shift); return accept; }
+                if (e.text == Key.DownArrow) { Logic.select-move(1, e.modifiers.shift); return accept; }
+                if (e.text == Key.Return) { Logic.activate-selection(); return accept; }
+                if (e.text == Key.Delete) { Logic.remove-selected(); return accept; }
+                if (e.text == Key.F1) { Logic.open-about(); return accept; }
+                reject
+            }
+
+            if App.mini: VerticalLayout {
+                alignment: center;
+
+                PlayerBar { }
+            }
+            if !App.mini: VerticalLayout {
+                AppBar {
+                    rail: root.rail;
+                    side-width: root.side-width;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 0;
+
+                    HorizontalLayout {
+                        Sidebar {
+                            width: root.side-width;
+                            rail: root.rail;
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0;
+                            clip: true;
+                        // Kept (hidden) while another page is open, so that coming back finds
+                        // them where they were scrolled to.
+                        HomePage {
+                                visible: App.page == Page.home;
+                            }
+
+                            StatsPage {
+                                visible: App.page == Page.stats;
+                            }
+
+                            if App.page != Page.home && App.page != Page.stats: TrackList {
+                                wide: root.width - root.side-width - (root.lyrics-side ? App.lyrics-rem * 1rem : 0px) > 38.75rem;
+                                extra-width: Math.clamp(App.extra-chars * 0.4375rem + 0.375rem, 2.5rem, (root.width - root.side-width) * 0.1);
+                            }
+                        }
+
+                        if root.lyrics-side: LyricsView {
+                            width: App.lyrics-rem * 1rem;
+                            compact: true;
+                        }
+                    }
+
+                    if !App.narrow: Divider {
+                        x: root.side-width - 3px;
+                        y: 0;
+                        height: parent.height;
+                        z: 4;
+                        dragged(d) => { Logic.sidebar-width-changed((root.side-width + d) / 1rem); }
+                        reset => { Logic.sidebar-width-changed(14.5); }
+                    }
+                    if root.lyrics-side: Divider {
+                        x: parent.width - App.lyrics-rem * 1rem - 3px;
+                        y: 0;
+                        height: parent.height;
+                        z: 4;
+                        invert: true;
+                        dragged(d) => { Logic.lyrics-width-changed(App.lyrics-rem + d / 1rem); }
+                    }
+                // The lyrics over the sidebar and the page, which stay as they are underneath.
+                if root.lyrics-overlay: LyricsView {
+                        z: 5;
+                        compact: false;
+                    }
+                // The sidebar over the page, closed by a click beside it (narrow windows).
+                if App.drawer-open && App.narrow: Rectangle {
+                        background: Theme.scrim;
+                        z: 10;
+
+                        TouchArea {
+                            clicked => { App.drawer-open = false; }
+                        }
+
+                        Sidebar {
+                            x: 0;
+                            width: 14.5rem;
+                            rail: false;
+                        }
+                    }
+                }
+
+                PlayerBar { }
+            }
+        }
+    }
+
+    Dialogs {
+        z: 20;
+    }
+    // A short message above the player; a click closes it.
+    if App.toast-visible: Rectangle {
+        z: 30;
+        y: root.height - 6.75rem - self.height;
+        x: (root.width - self.width) / 2;
+        width: min(toast-text.preferred-width + 2rem, 32.5rem);
+        height: toast-text.preferred-height + 1rem;
+        border-radius: 0.5rem;
+        background: Theme.inverse;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: #0000004d;
+        drop-shadow-offset-y: 2px;
+
+        toast-text := Text {
+            x: 1rem;
+            width: parent.width - 2rem;
+            y: 0.5rem;
+            text: App.toast;
+            color: Theme.inverse-text;
+            font-size: 0.8125rem;
+            wrap: word-wrap;
+        }
+
+        TouchArea {
+            clicked => { Logic.dismiss-toast(); }
+        }
+    }
+
+    // The tooltip: lower right of the pointer, or above it where the window ends.
+    if Tip.shown: TipBubble {
+        z: 40;
+        x: Math.max(2px, Math.min(Tip.x + 0.75rem, root.width - self.width - 2px));
+        y: Tip.y + 1.5rem + self.height > root.height ? Tip.y - self.height - 0.5rem : Tip.y + 1.5rem;
+    }
+
+    function search-focus() {}
+}

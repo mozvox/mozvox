@@ -1,0 +1,46 @@
+/// The tray icon: a menu of playback controls, and a tooltip naming the track.
+export component Tray inherits SystemTrayIcon {
+    icon: @image-url("../assets/mozvox-64.png");
+    in property <string> tip: "mozvox";
+    in property <bool> shown: true;
+    tooltip: root.tip;
+    visible: root.shown;
+    title: "mozvox";
+    callback show-window();
+    callback toggle();
+    callback next();
+    callback previous();
+    callback quit();
+    clicked => { root.show-window(); }
+
+    Menu {
+        MenuItem {
+            title: "Show mozvox";
+            activated => { root.show-window(); }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: "Play / pause";
+            activated => { root.toggle(); }
+        }
+
+        MenuItem {
+            title: "Next";
+            activated => { root.next(); }
+        }
+
+        MenuItem {
+            title: "Previous";
+            activated => { root.previous(); }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: "Quit";
+            activated => { root.quit(); }
+        }
+    }
+}

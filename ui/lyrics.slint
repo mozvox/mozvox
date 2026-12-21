@@ -1,0 +1,189 @@
+import { Theme } from "theme.slint";
+import { Ic } from "icons.slint";
+import { Icon, IconButton } from "widgets.slint";
+import { App, Logic, LyricLine, LyricWord } from "state.slint";
+
+/// One line of the lyrics. Synced lyrics highlight the line (and, with word timings, the words)
+/// being sung; a click on a line or a word seeks there.
+component LineView inherits Rectangle {
+    in property <LyricLine> line;
+    in property <int> index;
+    in property <bool> compact;
+    callback activated(length);
+    property <bool> active: App.lyrics-synced && App.lyrics-current == index;
+    property <bool> past: App.lyrics-synced && App.lyrics-current > index;
+    property <bool> seekable: App.lyrics-synced && line.at >= 0;
+    property <length> pad: compact ? 0.875rem : 1.5rem;
+    property <length> size: compact ? 1.0625rem : 1.5rem;
+    property <brush> tint: active ? Theme.lyric-word : past ? Theme.lyric-line : Theme.lyric-text;
+    height: box.preferred-height;
+    background: transparent;
+    transform-scale: root.active ? 1.06 : 1.0;
+    animate transform-scale { duration: 150ms; }
+    changed active => {
+        if (self.active) { root.activated(root.y + root.height / 2); }
+    }
+
+    box := VerticalLayout {
+        padding-top: 0.375rem;
+        padding-bottom: 0.375rem;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        if root.line.words.length == 0: Text {
+            text: root.line.text;
+            color: root.tint;
+            font-weight: 600;
+            font-size: root.size;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            animate color { duration: 150ms; }
+        }
+        if root.line.words.length > 0: HorizontalLayout {
+            alignment: center;
+            spacing: 0;
+            for w in root.line.words: Text {
+                text: w.text;
+                font-weight: 600;
+                font-size: root.size;
+                color: root.active ? (App.pos-seconds >= w.at ? Theme.lyric-word : Theme.lyric-line) : root.tint;
+                wrap: no-wrap;
+            }
+        }
+    }
+
+    TouchArea {
+        enabled: root.seekable;
+        mouse-cursor: root.seekable ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { Logic.seek-to-seconds(root.line.at); }
+    }
+}
+
+/// The lyrics of the playing track.
+export component LyricsView inherits Rectangle {
+    in property <bool> compact;
+    background: Theme.background;
+    // A thin rule on the left edge sets the sidebar apart from the page.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border;
+        z: 3;
+    }
+
+    VerticalLayout {
+        Rectangle {
+            height: 2.75rem;
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                padding-left: 1rem;
+                padding-right: 0.75rem;
+                spacing: 0.125rem;
+
+                Text {
+                    text: "Lyrics";
+                    color: Theme.text;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+
+                if App.lyrics-synced: IconButton {
+                    icon: Ic.follow;
+                    tip: "Follow the song";
+                    active: App.lyrics-follow;
+                    size: 2rem;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { App.lyrics-follow = !App.lyrics-follow; }
+                }
+                if App.lyrics.length > 0: IconButton {
+                    icon: Ic.copy;
+                    tip: "Copy the lyrics";
+                    size: 2rem;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { Logic.copy-lyrics(); }
+                }
+                if App.lyrics.length > 0: IconButton {
+                    icon: Ic.download;
+                    tip: "Save the lyrics";
+                    size: 2rem;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { Logic.save-lyrics(); }
+                }
+                IconButton {
+                    icon: root.compact ? Ic.expand : Ic.collapse;
+                    tip: root.compact ? "Show the lyrics over the page" : "Show the lyrics beside the page";
+                    size: 2rem;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { Logic.lyrics-layout(root.compact); }
+                }
+
+                IconButton {
+                    icon: Ic.close;
+                    tip: "Close the lyrics";
+                    size: 2rem;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { App.lyrics-open = false; }
+                }
+            }
+        }
+
+        if App.lyrics.length == 0: Rectangle {
+            // Takes the room that is left: without it the pane has a fixed height, and the
+            // layouts around it shrink the whole window's content to that height.
+            vertical-stretch: 1;
+
+            Text {
+                text: "No lyrics for this track";
+                color: Theme.muted;
+                x: 1.5rem;
+                y: 1.5rem;
+            }
+        }
+        if App.lyrics.length > 0: Rectangle {
+            vertical-stretch: 1;
+
+            flick := Flickable {
+                interactive: true;
+                content-height: lines.preferred-height + 8rem;
+                property <length> target;
+                animate content-y {
+                    duration: 260ms;
+                    easing: ease-in-out;
+                }
+
+                lines := VerticalLayout {
+                    y: 4rem;
+                    width: flick.width;
+                    alignment: start;
+                    for line[i] in App.lyrics: LineView {
+                        line: line;
+                        index: i;
+                        compact: root.compact;
+                        activated(cy) => {
+                            if (App.lyrics-follow) {
+                                flick.content-y = -Math.max(0px, Math.min(cy + 4rem - flick.height / 2, flick.content-height - flick.height));
+                            }
+                        }
+                    }
+                }
+            }
+          // The tiny bar showing where the view is in the lyrics.
+          if flick.content-height > flick.height: Rectangle {
+                x: parent.width - 6px;
+                width: 4px;
+                y: parent.height * (-flick.content-y / flick.content-height);
+                height: Math.max(parent.height * flick.height / flick.content-height, 1.5rem);
+                border-radius: 2px;
+                background: Theme.muted.transparentize(0.55);
+            }
+        }
+    }
+}

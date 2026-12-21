@@ -1,0 +1,220 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Ic, SmartIconPath } from "icons.slint";
+import { Icon, IconButton, Btn, Spinner } from "widgets.slint";
+import {
+    App,
+    Logic,
+    HomeCard,
+    HomeGroup,
+    RankItem,
+    BarItem,
+} from "state.slint";
+
+/// A clickable card of a home playlist: its picture, name and size.
+component Card inherits Rectangle {
+    in property <HomeCard> card;
+    height: art.height + 4rem;
+    border-radius: 0.625rem;
+    background: touch.has-hover ? Theme.hover : Theme.surface;
+    accessible-role: button;
+    accessible-label: card.name;
+    accessible-description: card.desc;
+    accessible-action-default => { Logic.open-card(root.card.id); }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { Logic.open-card(root.card.id); }
+    }
+
+    art := Rectangle {
+        x: 0.75rem;
+        y: 0.75rem;
+        width: parent.width - 1.5rem;
+        height: self.width;
+        border-radius: 0.375rem;
+        background: Theme.selection;
+        clip: true;
+        if root.card.has-thumb: Image {
+            source: root.card.thumb;
+            image-fit: cover;
+            width: 100%;
+            height: 100%;
+        }
+        if root.card.no-thumb: Icon {
+            d: Ic.queue;
+            size: 3rem;
+            color: Theme.muted;
+        }
+        if !root.card.ready: Spinner { }
+        badge := Rectangle {
+            visible: root.card.ready && (touch.has-hover || badge-touch.has-hover);
+            x: parent.width - self.width - 0.375rem;
+            y: parent.height - self.height - 0.375rem;
+            width: 1.875rem;
+            height: 1.875rem;
+            border-radius: 0.9375rem;
+            background: Theme.text;
+            drop-shadow-blur: 4px;
+            drop-shadow-color: #00000059;
+            drop-shadow-offset-y: 1px;
+
+            Icon {
+                d: Ic.play;
+                size: 1.125rem;
+                color: Theme.background;
+            }
+
+            badge-touch := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { Logic.play-card(root.card.id); }
+            }
+        }
+    }
+
+    Text {
+        x: 0.75rem;
+        y: art.y + art.height + 0.5rem;
+        width: parent.width - 1.5rem;
+        text: root.card.name;
+        color: Theme.text;
+        font-weight: 600;
+        font-size: 0.875rem;
+        overflow: elide;
+    }
+
+    Text {
+        x: 0.75rem;
+        y: art.y + art.height + 1.875rem;
+        width: parent.width - 1.5rem;
+        text: root.card.status;
+        color: Theme.muted;
+        font-size: 0.75rem;
+        overflow: elide;
+    }
+}
+
+/// A group of cards, in as many columns as the width allows.
+component CardGroup inherits Rectangle {
+    in property <HomeGroup> group;
+    property <length> gap: 1rem;
+    property <int> cols: Math.max(1, Math.floor((root.width + gap) / (10.5rem + gap)));
+    property <length> card-w: (root.width - (cols - 1) * gap) / cols;
+    height: head.preferred-height + 0.625rem + rows * (card-h + gap) - gap;
+    property <int> rows: Math.ceil(group.cards.length / cols);
+    property <length> card-h: card-w - 1.5rem + 0.75rem + 0.5rem + 2.75rem;
+
+    head := Text {
+        x: 0;
+        y: 0;
+        text: root.group.name;
+        color: Theme.text;
+        font-weight: 600;
+        font-size: 0.9375rem;
+    }
+
+    for card[i] in root.group.cards: Card {
+        x: mod(i, root.cols) * (root.card-w + root.gap);
+        y: head.preferred-height + 0.625rem + Math.floor(i / root.cols) * (root.card-h + root.gap);
+        width: root.card-w;
+        height: root.card-h;
+        card: card;
+    }
+}
+
+/// The page of someone who has not listened yet.
+component HomeEmpty inherits Rectangle {
+    height: 20rem;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 0.625rem;
+
+        SmartIconPath {
+            width: 3.5rem;
+            height: 3.5rem;
+            tint: Theme.muted;
+            x: (parent.width - self.width) / 2;
+        }
+
+        Text {
+            text: "Nothing to show yet";
+            color: Theme.text;
+            font-size: 1rem;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: "Listen to some music, and mozvox will learn your taste.";
+            color: Theme.muted;
+            font-size: 0.8125rem;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: "Playlists made for you will show up here.";
+            color: Theme.muted;
+            font-size: 0.8125rem;
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+
+            Btn {
+                text: "Go to the library";
+                primary: true;
+                clicked => { Logic.pick-view("library"); }
+            }
+        }
+    }
+}
+
+/// The start page: the listening statistics, and playlists made from them, in groups.
+export component HomePage inherits ScrollView {
+    VerticalLayout {
+        padding: 1.25rem;
+        spacing: 1rem;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: 0.75rem;
+
+            Text {
+                text: "Home";
+                color: Theme.text;
+                font-size: 1.25rem;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
+            if App.home-has-stats && App.home-busy: Rectangle {
+                width: 2rem;
+                height: 2rem;
+
+                Spinner { }
+            }
+            if App.home-has-stats && !App.home-busy: IconButton {
+                icon: Ic.refresh;
+                tip: "Refresh the playlists";
+                size: 2rem;
+                clicked => { Logic.refresh-home(); }
+            }
+            Btn {
+                text: "Statistics";
+                icon: Ic.chart;
+                clicked => { Logic.open-stats(); }
+            }
+        }
+
+        if !App.home-has-stats: HomeEmpty { }
+        if App.home-has-stats: VerticalLayout {
+            spacing: 1.25rem;
+            for group in App.home-groups: CardGroup {
+                group: group;
+            }
+        }
+    }
+}

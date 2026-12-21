@@ -1,0 +1,55 @@
+import { Palette } from "std-widgets.slint";
+
+/// The look of the whole window. The built-in light and dark themes are
+/// chiphub's palettes; "system" follows the desktop, and a custom theme file
+/// (read by the Rust side) fills the `c-*` colours.
+export global Theme {
+    /// 0 system, 1 light, 2 dark, 3 custom.
+    in property <int> mode: 0;
+    in property <bool> custom-dark;
+    in property <color> c-background;
+    in property <color> c-surface;
+    in property <color> c-hover;
+    in property <color> c-pressed;
+    in property <color> c-border;
+    in property <color> c-text;
+    in property <color> c-muted;
+    in property <color> c-accent;
+    in property <color> c-accent-text;
+    in property <color> c-danger;
+    in property <color> c-selection;
+    in property <color> c-sidebar;
+    in property <color> c-chart;
+    in property <color> c-lyric-line;
+    in property <color> c-lyric-word;
+    in property <color> c-lyric-text;
+    in property <color> c-scrim;
+    /// The sidebar's width a custom theme asks for (0: the default).
+    in property <length> sidebar-width-hint: 0;
+
+    out property <bool> dark: mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark) || (mode == 3 && custom-dark);
+    out property <bool> custom: mode == 3;
+
+    out property <color> background: custom ? c-background : dark ? #16181d : #ffffff;
+    out property <color> surface: custom ? c-surface : dark ? #1f2229 : #f4f5f7;
+    out property <color> hover: custom ? c-hover : dark ? #262a34 : #eef0f8;
+    out property <color> pressed: custom ? c-selection : dark ? #2f3650 : #dfe3f5;
+    out property <color> border: custom ? c-border : dark ? #31353f : #d9dce3;
+    out property <color> text: custom ? c-text : dark ? #e6e8ee : #1d1f24;
+    out property <color> muted: custom ? c-muted : dark ? #9aa0ad : #656a75;
+    out property <color> accent: custom ? c-accent : dark ? #8c9eff : #3f51b5;
+    out property <color> accent-text: custom ? c-accent-text : dark ? #10131a : #ffffff;
+    out property <color> danger: custom ? c-danger : dark ? #ef5350 : #c62828;
+    out property <color> selection: custom ? c-selection : dark ? #2f3650 : #dfe3f5;
+    out property <color> sidebar: custom ? c-sidebar : dark ? #1b1e24 : #eceef2;
+    out property <color> chart: custom ? c-chart : accent;
+    out property <color> lyric-line: custom ? c-lyric-line : text;
+    out property <color> lyric-word: custom ? c-lyric-word : accent;
+    out property <color> lyric-text: custom ? c-lyric-text : muted;
+    /// The tooltips' and toasts' pill.
+    out property <color> inverse: custom ? text : dark ? #e6e8ee : #2b2e36;
+    out property <color> inverse-text: custom ? background : dark ? #16181d : #ffffff;
+    /// A veil over whatever the sidebar's colour is: the palette's own hover is too close to it to see.
+    out property <color> side-hover: dark ? #ffffff17 : #00000014;
+    out property <color> scrim: custom ? c-scrim : #00000066;
+}

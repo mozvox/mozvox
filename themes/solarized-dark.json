@@ -1,0 +1,18 @@
+{
+  "name": "Solarized Dark",
+  "base": "dark",
+  "colors": {
+    "background": "#002b36",
+    "surface": "#073642",
+    "sidebar": "#00212b",
+    "text": "#eee8d5",
+    "muted": "#93a1a1",
+    "accent": "#2aa198",
+    "accent_text": "#002b36",
+    "selection": "#0b4a57",
+    "hover": "#06313c",
+    "border": "#0e4655",
+    "danger": "#dc322f",
+    "chart": "#268bd2"
+  }
+}
