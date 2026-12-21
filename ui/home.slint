@@ -178,37 +178,6 @@ export component HomePage inherits ScrollView {
         spacing: 1rem;
         alignment: start;
 
-        HorizontalLayout {
-            spacing: 0.75rem;
-
-            Text {
-                text: "Home";
-                color: Theme.text;
-                font-size: 1.25rem;
-                font-weight: 700;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-
-            if App.home-has-stats && App.home-busy: Rectangle {
-                width: 2rem;
-                height: 2rem;
-
-                Spinner { }
-            }
-            if App.home-has-stats && !App.home-busy: IconButton {
-                icon: Ic.refresh;
-                tip: "Refresh the playlists";
-                size: 2rem;
-                clicked => { Logic.refresh-home(); }
-            }
-            Btn {
-                text: "Statistics";
-                icon: Ic.chart;
-                clicked => { Logic.open-stats(); }
-            }
-        }
-
         if !App.home-has-stats: HomeEmpty { }
         if App.home-has-stats: VerticalLayout {
             spacing: 1.25rem;
