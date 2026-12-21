@@ -66,10 +66,12 @@ jobs:
           mkdir -p dist
           7z a "dist/mozvox-windows-amd64.zip" ./target/release/mozvox.exe
       - name: Installer
-        shell: bash
+        # PowerShell, not bash: bash turns the /D option into a path.
+        shell: pwsh
         run: |
           choco install innosetup -y --no-progress
-          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=$(cat VERSION)" packaging/mozvox.iss
+          $version = (Get-Content VERSION).Trim()
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging\mozvox.iss
       - uses: actions/upload-artifact@v4
         with:
           name: windows
