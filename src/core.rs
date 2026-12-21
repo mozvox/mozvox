@@ -158,12 +158,18 @@ fn arch() -> &'static str {
 fn load_api() -> Result<Api, String> {
     let path = locate()?;
     unsafe {
+        #[cfg(unix)]
+        #[cfg(unix)]
         let lib: libloading::Library = libloading::os::unix::Library::open(
             Some(&path),
             libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_GLOBAL,
         )
         .map(libloading::Library::from)
         .map_err(|e| e.to_string())?;
+        #[cfg(not(unix))]
+        let lib = libloading::Library::new(&path).map_err(|e| e.to_string())?;
+        #[cfg(not(unix))]
+        let lib = libloading::Library::new(&path).map_err(|e| e.to_string())?;
         macro_rules! sym {
             ($name:literal) => {
                 *lib.get(concat!("mozvox_", $name, "\0").as_bytes())

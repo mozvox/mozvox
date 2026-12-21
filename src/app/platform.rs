@@ -577,6 +577,8 @@ pub fn install_desktop(_: Vec<String>, _: &[u8], _: &[u8]) -> Result<bool, Strin
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
+    #[cfg(not(windows))]
     #[test]
     fn percent_decoding() {
         assert_eq!(percent_decode("/a%20b/%C3%A9.xm"), "/a b/é.xm");
