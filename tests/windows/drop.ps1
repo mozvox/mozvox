@@ -2,7 +2,7 @@
 # (the way Explorer does it) and checks that mozvox starts playing it, which puts the track in the
 # window title. Needs an interactive desktop: it moves the real mouse.
 #
-#   pwsh tests/windows/drop.ps1 -Exe target\release\mozvox.exe -Out drop-out
+#   powershell tests/windows/drop.ps1 -Exe target\release\mozvox.exe -Out drop-out
 param(
     [Parameter(Mandatory)] [string] $Exe,
     [string] $Out = "drop-out"

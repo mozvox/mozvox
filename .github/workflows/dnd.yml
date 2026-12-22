@@ -18,7 +18,8 @@ jobs:
       - name: Build
         run: cargo build --release
       - name: Drop a file and a folder onto the window
-        shell: pwsh
+        # Windows PowerShell 5.1: the script compiles C# against the .NET Framework assemblies.
+        shell: powershell
         run: ./tests/windows/drop.ps1 -Exe target\release\mozvox.exe -Out drop-out
       - uses: actions/upload-artifact@v4
         if: always()
