@@ -12,7 +12,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $Out = New-Item -ItemType Directory -Force $Out | Select-Object -ExpandProperty FullName
 $Exe = (Resolve-Path $Exe).Path
 
-Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+Add-Type -ReferencedAssemblies System, System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
 using System.Collections.Specialized;
 using System.Drawing;
