@@ -1,0 +1,27 @@
+name: dnd
+
+# Drops a file and a folder onto the Windows build with a real OLE drag, the way Explorer does.
+on:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Drop a file and a folder onto the window
+        shell: pwsh
+        run: ./tests/windows/drop.ps1 -Exe target\release\mozvox.exe -Out drop-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drop-screens
+          path: drop-out/*.png

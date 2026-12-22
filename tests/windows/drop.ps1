@@ -1,0 +1,142 @@
+# Drops a file, then a folder, from a drag source onto the mozvox window with a real OLE drag
+# (the way Explorer does it) and checks that mozvox starts playing it, which puts the track in the
+# window title. Needs an interactive desktop: it moves the real mouse.
+#
+#   pwsh tests/windows/drop.ps1 -Exe target\release\mozvox.exe -Out drop-out
+param(
+    [Parameter(Mandatory)] [string] $Exe,
+    [string] $Out = "drop-out"
+)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$Out = New-Item -ItemType Directory -Force $Out | Select-Object -ExpandProperty FullName
+$Exe = (Resolve-Path $Exe).Path
+
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+using System;
+using System.Collections.Specialized;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+public class Dragger {
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+    const uint LEFTDOWN = 2, LEFTUP = 4;
+
+    // Drags `path` from a small window to the middle of `target`; returns what the target
+    // answered to the drop: Copy, Move, Link, or None when it refused or was never reached.
+    public static string Drag(string path, IntPtr target) {
+        RECT r;
+        GetWindowRect(target, out r);
+        Point to = new Point((r.Left + r.Right) / 2, (r.Top + r.Bottom) / 2);
+        Form src = new Form();
+        src.FormBorderStyle = FormBorderStyle.None;
+        src.StartPosition = FormStartPosition.Manual;
+        src.Bounds = new Rectangle(0, 0, 80, 80);
+        src.TopMost = true;
+        Point from = new Point(40, 40);
+        string effect = "None";
+        Timer move = new Timer();
+        move.Interval = 40;
+        int step = 0;
+        const int steps = 30;
+        move.Tick += (s, e) => {
+            step++;
+            if (step <= steps) {
+                SetCursorPos(from.X + (to.X - from.X) * step / steps,
+                             from.Y + (to.Y - from.Y) * step / steps);
+            } else if (step == steps + 15) {
+                mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            }
+        };
+        src.MouseDown += (s, e) => {
+            StringCollection files = new StringCollection();
+            files.Add(path);
+            DataObject data = new DataObject();
+            data.SetFileDropList(files);
+            move.Start();
+            effect = src.DoDragDrop(data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link).ToString();
+            move.Stop();
+            src.Close();
+        };
+        src.Shown += (s, e) => {
+            src.Activate();
+            Timer start = new Timer();
+            start.Interval = 300;
+            start.Tick += (s2, e2) => {
+                start.Stop();
+                SetCursorPos(from.X, from.Y);
+                mouse_event(LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            };
+            start.Start();
+        };
+        Application.Run(src);
+        return effect;
+    }
+}
+"@
+
+function Save-Screen($name) {
+    $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $bmp.Save((Join-Path $Out "$name.png"))
+}
+
+# A 30 second tone, so that the track is still playing when the title is read.
+$media = New-Item -ItemType Directory -Force (Join-Path $Out "media")
+$wav = Join-Path $media "tone.wav"
+$rate = 8000; $n = $rate * 30
+$ms = New-Object System.IO.MemoryStream
+$w = New-Object System.IO.BinaryWriter $ms
+$w.Write([Text.Encoding]::ASCII.GetBytes("RIFF")); $w.Write([int](36 + $n * 2))
+$w.Write([Text.Encoding]::ASCII.GetBytes("WAVEfmt ")); $w.Write([int]16)
+$w.Write([int16]1); $w.Write([int16]1); $w.Write([int]$rate); $w.Write([int]($rate * 2))
+$w.Write([int16]2); $w.Write([int16]16)
+$w.Write([Text.Encoding]::ASCII.GetBytes("data")); $w.Write([int]($n * 2))
+for ($i = 0; $i -lt $n; $i++) { $w.Write([int16](8000 * [Math]::Sin(2 * [Math]::PI * 440 * $i / $rate))) }
+$w.Flush()
+[IO.File]::WriteAllBytes($wav, $ms.ToArray())
+$folder = New-Item -ItemType Directory -Force (Join-Path $Out "folder")
+Copy-Item $wav (Join-Path $folder "folder-tone.wav") -Force
+
+$failed = $false
+foreach ($case in @(@("file", $wav), @("folder", $folder.FullName))) {
+    $name, $path = $case
+    # A fresh, empty profile for every run, so that nothing is restored and nothing is shared.
+    $profile = New-Item -ItemType Directory -Force (Join-Path $Out "profile-$name")
+    $env:APPDATA = Join-Path $profile "roaming"
+    $env:LOCALAPPDATA = Join-Path $profile "local"
+    $env:MOZVOX_AUDIO = "null"
+    $app = Start-Process $Exe -PassThru
+    try {
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not $app.MainWindowHandle -or $app.MainWindowHandle -eq 0) {
+            if ((Get-Date) -gt $deadline) { throw "mozvox showed no window" }
+            Start-Sleep -Milliseconds 300
+            $app.Refresh()
+        }
+        Start-Sleep -Seconds 3
+        $hwnd = $app.MainWindowHandle
+        $before = $app.MainWindowTitle
+        $effect = [Dragger]::Drag($path, $hwnd)
+        $title = $before
+        $deadline = (Get-Date).AddSeconds(10)
+        while ($title -eq $before -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 300
+            $app.Refresh()
+            $title = $app.MainWindowTitle
+        }
+        Save-Screen "after-$name"
+        $ok = $title -ne $before -and $title -like "*| mozvox"
+        Write-Host "${name}: drop effect=$effect, title '$before' -> '$title': $(if ($ok) { 'OK' } else { 'FAILED' })"
+        if (-not $ok) { $failed = $true }
+    } finally {
+        Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+    }
+}
+if ($failed) { exit 1 }
