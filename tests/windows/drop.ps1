@@ -142,7 +142,14 @@ foreach ($case in @(@("file", $wav), @("folder", $folder.FullName))) {
             Start-Sleep -Milliseconds 300
             $app.Refresh()
         }
+        # The first window of the process can be a transient one: wait for the real one.
+        while ($app.MainWindowTitle -ne "mozvox") {
+            if ((Get-Date) -gt $deadline) { throw "mozvox showed no window titled 'mozvox' (title '$($app.MainWindowTitle)')" }
+            Start-Sleep -Milliseconds 300
+            $app.Refresh()
+        }
         Start-Sleep -Seconds 3
+        $app.Refresh()
         $hwnd = $app.MainWindowHandle
         $before = $app.MainWindowTitle
         $effect = [Dragger]::Drag($path, $hwnd)
