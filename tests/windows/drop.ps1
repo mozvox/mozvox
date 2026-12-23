@@ -39,7 +39,7 @@ public class Dragger {
         src.Bounds = new Rectangle(0, 0, 80, 80);
         src.TopMost = true;
         Point from = new Point(40, 40);
-        string effect = "None";
+        string effect = "NoDragStarted";
         Timer move = new Timer();
         move.Interval = 40;
         int step = 0;
@@ -53,7 +53,20 @@ public class Dragger {
                 mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
             }
         };
+        // Whatever goes wrong with the mouse, the case ends: release the button, cancel the drag
+        // and close the window.
+        Timer watchdog = new Timer();
+        watchdog.Interval = 20000;
+        watchdog.Tick += (s, e) => {
+            watchdog.Stop();
+            Console.WriteLine("drag: watchdog fired");
+            mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            SendKeys.SendWait("{ESC}");
+            src.Close();
+        };
+        watchdog.Start();
         src.MouseDown += (s, e) => {
+            Console.WriteLine("drag: mouse down seen, starting the drag");
             StringCollection files = new StringCollection();
             files.Add(path);
             DataObject data = new DataObject();
@@ -61,9 +74,11 @@ public class Dragger {
             move.Start();
             effect = src.DoDragDrop(data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link).ToString();
             move.Stop();
+            Console.WriteLine("drag: DoDragDrop returned " + effect);
             src.Close();
         };
         src.Shown += (s, e) => {
+            Console.WriteLine("drag: source window shown, target " + to.X + "," + to.Y);
             src.Activate();
             Timer start = new Timer();
             start.Interval = 300;

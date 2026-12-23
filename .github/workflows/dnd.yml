@@ -11,6 +11,7 @@ env:
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -21,6 +22,7 @@ jobs:
       - name: Drop a file and a folder onto the window
         # Windows PowerShell 5.1: the script compiles C# against the .NET Framework assemblies.
         shell: powershell
+        timeout-minutes: 5
         env:
           SLINT_BACKEND: winit-software
         run: ./tests/windows/drop.ps1 -Exe target\release\mozvox.exe -Out drop-out
