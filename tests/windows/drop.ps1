@@ -17,11 +17,13 @@ using System;
 using System.Collections.Specialized;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 
 public class Dragger {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
@@ -40,54 +42,57 @@ public class Dragger {
         src.TopMost = true;
         Point from = new Point(40, 40);
         string effect = "NoDragStarted";
-        Timer move = new Timer();
-        move.Interval = 40;
-        int step = 0;
-        const int steps = 30;
-        move.Tick += (s, e) => {
-            step++;
-            if (step <= steps) {
-                SetCursorPos(from.X + (to.X - from.X) * step / steps,
-                             from.Y + (to.Y - from.Y) * step / steps);
-            } else if (step == steps + 15) {
-                mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
-            }
-        };
-        // Whatever goes wrong with the mouse, the case ends: release the button, cancel the drag
-        // and close the window.
-        Timer watchdog = new Timer();
-        watchdog.Interval = 20000;
-        watchdog.Tick += (s, e) => {
-            watchdog.Stop();
-            Console.WriteLine("drag: watchdog fired");
-            mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
-            SendKeys.SendWait("{ESC}");
-            src.Close();
-        };
-        watchdog.Start();
+        // DoDragDrop runs its own modal loop, which dispatches no WinForms timers: the mouse is
+        // driven from threads.
+        bool dragging = false, finished = false;
         src.MouseDown += (s, e) => {
             Console.WriteLine("drag: mouse down seen, starting the drag");
             StringCollection files = new StringCollection();
             files.Add(path);
             DataObject data = new DataObject();
             data.SetFileDropList(files);
-            move.Start();
+            dragging = true;
             effect = src.DoDragDrop(data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link).ToString();
-            move.Stop();
+            finished = true;
             Console.WriteLine("drag: DoDragDrop returned " + effect);
             src.Close();
         };
+        Thread mover = new Thread(() => {
+            Thread.Sleep(300);
+            SetCursorPos(from.X, from.Y);
+            mouse_event(LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            for (int i = 0; i < 100 && !dragging; i++) Thread.Sleep(50);
+            Thread.Sleep(300);
+            const int steps = 30;
+            for (int i = 1; i <= steps; i++) {
+                SetCursorPos(from.X + (to.X - from.X) * i / steps, from.Y + (to.Y - from.Y) * i / steps);
+                Thread.Sleep(40);
+            }
+            Thread.Sleep(600);
+            Console.WriteLine("drag: releasing the button over the target");
+            mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
+        });
+        mover.IsBackground = true;
+        // Whatever goes wrong, the case ends: release the button, cancel the drag, close the window.
+        Thread watchdog = new Thread(() => {
+            Thread.Sleep(20000);
+            if (finished) return;
+            Console.WriteLine("drag: watchdog fired");
+            mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            keybd_event(0x1B, 0, 0, UIntPtr.Zero);
+            keybd_event(0x1B, 0, 2, UIntPtr.Zero);
+            try { src.BeginInvoke((Action)(() => src.Close())); } catch (Exception) { }
+            Thread.Sleep(5000);
+            if (finished) return;
+            Console.WriteLine("drag: still stuck, giving up");
+            Environment.Exit(3);
+        });
+        watchdog.IsBackground = true;
         src.Shown += (s, e) => {
             Console.WriteLine("drag: source window shown, target " + to.X + "," + to.Y);
             src.Activate();
-            Timer start = new Timer();
-            start.Interval = 300;
-            start.Tick += (s2, e2) => {
-                start.Stop();
-                SetCursorPos(from.X, from.Y);
-                mouse_event(LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
-            };
-            start.Start();
+            mover.Start();
+            watchdog.Start();
         };
         Application.Run(src);
         return effect;
