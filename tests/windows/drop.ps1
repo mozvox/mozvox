@@ -112,10 +112,12 @@ foreach ($case in @(@("file", $wav), @("folder", $folder.FullName))) {
     $env:APPDATA = Join-Path $profile "roaming"
     $env:LOCALAPPDATA = Join-Path $profile "local"
     $env:MOZVOX_AUDIO = "null"
-    $app = Start-Process $Exe -PassThru
+    $log = Join-Path $Out "$name.log"
+    $app = Start-Process $Exe -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     try {
         $deadline = (Get-Date).AddSeconds(30)
         while (-not $app.MainWindowHandle -or $app.MainWindowHandle -eq 0) {
+            if ($app.HasExited) { throw "mozvox exited with code $($app.ExitCode) before showing a window" }
             if ((Get-Date) -gt $deadline) { throw "mozvox showed no window" }
             Start-Sleep -Milliseconds 300
             $app.Refresh()
@@ -135,7 +137,14 @@ foreach ($case in @(@("file", $wav), @("folder", $folder.FullName))) {
         $ok = $title -ne $before -and $title -like "*| mozvox"
         Write-Host "${name}: drop effect=$effect, title '$before' -> '$title': $(if ($ok) { 'OK' } else { 'FAILED' })"
         if (-not $ok) { $failed = $true }
+    } catch {
+        Write-Host "${name}: $_"
+        Save-Screen "error-$name"
+        $failed = $true
     } finally {
+        foreach ($f in @($log, "$log.err", (Join-Path $profile "local\mozvox\crash.log"))) {
+            if (Test-Path $f) { Write-Host "--- $f"; Get-Content $f -Tail 40 }
+        }
         Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
     }
 }

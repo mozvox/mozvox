@@ -16,10 +16,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release
+        # The runner has no GPU, so the window has to be drawn by the software renderer.
+        run: cargo build --release --features software-renderer
       - name: Drop a file and a folder onto the window
         # Windows PowerShell 5.1: the script compiles C# against the .NET Framework assemblies.
         shell: powershell
+        env:
+          SLINT_BACKEND: winit-software
         run: ./tests/windows/drop.ps1 -Exe target\release\mozvox.exe -Out drop-out
       - uses: actions/upload-artifact@v4
         if: always()
