@@ -1,0 +1,33 @@
+name: dnd
+
+# Drops a file and a folder onto the Windows build with a real OLE drag, the way Explorer does.
+on:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        # The runner has no GPU, so the window has to be drawn by the software renderer.
+        run: cargo build --release --features software-renderer
+      - name: Drop a file and a folder onto the window
+        # Windows PowerShell 5.1: the script compiles C# against the .NET Framework assemblies.
+        shell: powershell
+        timeout-minutes: 5
+        env:
+          SLINT_BACKEND: winit-software
+        run: ./tests/windows/drop.ps1 -Exe target\release\mozvox.exe -Out drop-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drop-screens
+          path: drop-out/*.png
