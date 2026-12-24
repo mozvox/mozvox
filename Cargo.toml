@@ -8,7 +8,10 @@ license = "GPL-3.0-or-later"
 build = "build.rs"
 
 [dependencies]
-slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "compat-1-2", "accessibility", "system-tray"] }
+# Slint is pinned to a commit of its master branch: the releases up to 1.19.1 never pass files dropped
+# from the system to a DropArea, the winit backend of master does. Go back to a plain version once
+# a release (1.20) has it; tests/windows/drop.ps1 (workflow dnd) checks the drops on Windows.
+slint = { git = "https://github.com/slint-ui/slint", rev = "7f3fff2663269aa921110caf3276fd1448596ab9", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "compat-1-2", "accessibility", "system-tray"] }
 libloading = "0.9"
 symphonia = { version = "0.6.1", features = ["all"] }
 cpal = "0.18"
@@ -29,7 +32,7 @@ notify-rust = { version = "4", default-features = false, features = ["z"] }
 
 # Windows: the system media controls and toasts, and the native window they hang on.
 [target.'cfg(windows)'.dependencies]
-slint = { version = "1.19", default-features = false, features = ["raw-window-handle-06"] }
+slint = { git = "https://github.com/slint-ui/slint", rev = "7f3fff2663269aa921110caf3276fd1448596ab9", default-features = false, features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"
 souvlaki = { version = "0.9", default-features = false }
 notify-rust = { version = "4", default-features = false }
@@ -48,7 +51,7 @@ software-renderer = ["slint/renderer-software"]
 mcp = ["slint/mcp"]
 
 [build-dependencies]
-slint-build = "1.19"
+slint-build = { git = "https://github.com/slint-ui/slint", rev = "7f3fff2663269aa921110caf3276fd1448596ab9" }
 
 [profile.dev]
 debug = 0
