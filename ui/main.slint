@@ -115,8 +115,10 @@ component AppBar inherits Rectangle {
             }
 
             if !root.rail: Text {
-                x: 3.5rem;
-                y: (parent.height - self.height) / 2;
+                // Aligned with the labels of the sidebar; the lowercase letters have no
+                // ascenders, so the line is lifted a little to center the ink on the logo.
+                x: 3rem;
+                y: (parent.height - self.height) / 2 - 0.15rem;
                 text: "mozvox";
                 color: Theme.text;
                 font-size: 1.125rem;

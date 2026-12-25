@@ -194,9 +194,10 @@ component PlaylistRow inherits Rectangle {
 
     HorizontalLayout {
         padding-left: root.rail ? 0 : 0.625rem;
-        padding-right: root.rail ? 0 : 0.625rem;
+        // The mark of a smart playlist sits in the column of the heading's + button.
+        padding-right: root.rail ? 0 : root.pl.smart ? 0.1875rem : 0.625rem;
         spacing: 0.75rem;
-        alignment: root.rail ? center : start;
+        alignment: root.rail ? center : stretch;
 
         Rectangle {
             width: root.rail ? 1.625rem : 1.375rem;
