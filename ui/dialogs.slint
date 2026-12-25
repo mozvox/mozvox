@@ -1252,12 +1252,49 @@ component ExportDialog inherits Modal {
     }
 }
 
-/// One group of the shortcut list. Where there is little room the description goes under the keys.
+/// One key of a shortcut, drawn as a small key cap.
+component KeyCap inherits Rectangle {
+    in property <string> text;
+    height: 1.375rem;
+    min-width: 1.375rem;
+    border-radius: 0.25rem;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.surface;
+
+    HorizontalLayout {
+        padding-left: 0.375rem;
+        padding-right: 0.375rem;
+
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: 0.6875rem;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// The keys of one shortcut, side by side.
+component KeyCaps inherits HorizontalLayout {
+    in property <[string]> keys;
+    spacing: 0.25rem;
+    alignment: start;
+
+    for k in root.keys: KeyCap {
+        text: k;
+        y: 0;
+    }
+}
+
+/// One group of the shortcut list: what a shortcut does on the left, its keys in a column on the
+/// right. Where there is little room the keys go under the description.
 component KeyGroup inherits VerticalLayout {
     in property <string> title;
-    in property <[{ key: string, what: string }]> keys;
+    in property <[{ keys: [string], what: string }]> keys;
     in property <bool> compact: false;
-    spacing: root.compact ? 0.5rem : 0.25rem;
+    spacing: root.compact ? 0.625rem : 0.5rem;
 
     Section {
         text: root.title;
@@ -1267,38 +1304,33 @@ component KeyGroup inherits VerticalLayout {
         spacing: 0.75rem;
 
         if !root.compact: Text {
-            text: k.key;
-            width: 9rem;
+            text: k.what;
             color: Theme.text;
             font-size: 0.8125rem;
-            font-weight: 600;
             wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
         }
 
-        if !root.compact: Text {
-            text: k.what;
-            color: Theme.muted;
-            font-size: 0.8125rem;
-            wrap: word-wrap;
-            horizontal-stretch: 1;
+        if !root.compact: KeyCaps {
+            keys: k.keys;
+            width: 8.5rem;
+            horizontal-stretch: 0;
         }
 
         if root.compact: VerticalLayout {
             horizontal-stretch: 1;
-
-            Text {
-                text: k.key;
-                color: Theme.text;
-                font-size: 0.8125rem;
-                font-weight: 600;
-                wrap: word-wrap;
-            }
+            spacing: 0.25rem;
 
             Text {
                 text: k.what;
-                color: Theme.muted;
-                font-size: 0.75rem;
+                color: Theme.text;
+                font-size: 0.8125rem;
                 wrap: word-wrap;
+            }
+
+            KeyCaps {
+                keys: k.keys;
             }
         }
     }
@@ -1307,20 +1339,20 @@ component KeyGroup inherits VerticalLayout {
 /// The shortcuts of playing and of finding.
 component HelpKeysA inherits VerticalLayout {
     in property <bool> compact: false;
-    spacing: 0.75rem;
+    spacing: 1.25rem;
     alignment: start;
 
     KeyGroup {
         compact: root.compact;
         title: "Playing";
         keys: [
-            { key: "Space", what: "Play / pause" },
-            { key: "← / →", what: "Seek 5 seconds" },
-            { key: "Ctrl+← / →", what: "Previous / next track" },
-            { key: "Ctrl+↑ / ↓, + / −", what: "Volume" },
-            { key: "Ctrl+D", what: "Like / unlike the playing song" },
-            { key: "Ctrl+L", what: "Show / hide the lyrics" },
-            { key: "Ctrl+Shift+L", what: "Lyrics scroll with the song, or not" },
+            { keys: ["Space"], what: "Play / pause" },
+            { keys: ["←", "→"], what: "Seek 5 seconds" },
+            { keys: ["Ctrl", "←", "→"], what: "Previous / next track" },
+            { keys: ["Ctrl", "↑", "↓"], what: "Volume (+ and − too)" },
+            { keys: ["Ctrl", "D"], what: "Like / unlike the playing song" },
+            { keys: ["Ctrl", "L"], what: "Show / hide the lyrics" },
+            { keys: ["Ctrl", "Shift", "L"], what: "Lyrics scroll with the song, or not" },
         ];
     }
 
@@ -1328,11 +1360,11 @@ component HelpKeysA inherits VerticalLayout {
         compact: root.compact;
         title: "Finding and going";
         keys: [
-            { key: "Ctrl+F", what: "Search the list (↓ goes to the results)" },
-            { key: "Ctrl+P", what: "Go to a playlist or page by name" },
-            { key: "Ctrl+Shift+P", what: "Command palette: every action" },
-            { key: "Ctrl+Tab", what: "Next playlist (Shift: previous)" },
-            { key: "1 … 4 or Ctrl+1 … 4", what: "Home / library / queue / favorites (the digits when not typing)" },
+            { keys: ["Ctrl", "F"], what: "Search the list (↓ goes to the results)" },
+            { keys: ["Ctrl", "P"], what: "Go to a playlist or page by name" },
+            { keys: ["Ctrl", "Shift", "P"], what: "Command palette: every action" },
+            { keys: ["Ctrl", "Tab"], what: "Next playlist (Shift: previous)" },
+            { keys: ["1", "…", "4"], what: "Home / library / queue / favorites (with Ctrl while typing)" },
         ];
     }
 
@@ -1341,21 +1373,21 @@ component HelpKeysA inherits VerticalLayout {
 /// The shortcuts of the songs in a list and of the app.
 component HelpKeysB inherits VerticalLayout {
     in property <bool> compact: false;
-    spacing: 0.75rem;
+    spacing: 1.25rem;
     alignment: start;
 
     KeyGroup {
         compact: root.compact;
         title: "Songs in a list";
         keys: [
-            { key: "↑ / ↓", what: "Move the selection (Shift extends)" },
-            { key: "Ctrl+A", what: "Select all" },
-            { key: "Enter", what: "Play the selected song" },
-            { key: "Ctrl+Shift+D", what: "Like / unlike the selected songs" },
-            { key: "Ctrl+C / X / V", what: "Copy, cut, paste songs or files" },
-            { key: "Delete", what: "Remove from the queue or playlist" },
-            { key: "Ctrl+Z", what: "Undo a playlist change or a like" },
-            { key: "Ctrl+Shift+Z, Ctrl+Y", what: "Redo" },
+            { keys: ["↑", "↓"], what: "Move the selection (Shift extends)" },
+            { keys: ["Ctrl", "A"], what: "Select all" },
+            { keys: ["Enter"], what: "Play the selected song" },
+            { keys: ["Ctrl", "Shift", "D"], what: "Like / unlike the selected songs" },
+            { keys: ["Ctrl", "C", "X", "V"], what: "Copy, cut, paste songs or files" },
+            { keys: ["Delete"], what: "Remove from the queue or playlist" },
+            { keys: ["Ctrl", "Z"], what: "Undo a playlist change or a like" },
+            { keys: ["Ctrl", "Shift", "Z"], what: "Redo (Ctrl+Y too)" },
         ];
     }
 
@@ -1363,10 +1395,10 @@ component HelpKeysB inherits VerticalLayout {
         compact: root.compact;
         title: "The app";
         keys: [
-            { key: "Ctrl+,", what: "Settings" },
-            { key: "F1, Ctrl+/", what: "This help" },
-            { key: "Esc", what: "Close a dialog; in the search box, clear it and leave" },
-            { key: "Ctrl+Q", what: "Quit" },
+            { keys: ["Ctrl", ","], what: "Settings" },
+            { keys: ["F1"], what: "This help (Ctrl+/ too)" },
+            { keys: ["Esc"], what: "Close a dialog; in the search box, clear it and leave" },
+            { keys: ["Ctrl", "Q"], what: "Quit" },
         ];
     }
 
@@ -1410,6 +1442,11 @@ component HelpDialog inherits Modal {
 
                 HelpKeysA {
                     horizontal-stretch: 1;
+                }
+
+                Rectangle {
+                    width: 1px;
+                    background: Theme.border;
                 }
 
                 HelpKeysB {
