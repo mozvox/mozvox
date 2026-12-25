@@ -185,14 +185,14 @@ impl Stats {
         Stats::default()
     }
 
-    /// Reads a history. The count is of damaged lines that were skipped.
-    pub fn load(h: &history::Store) -> std::io::Result<(Stats, usize)> {
+    /// Reads a history.
+    pub fn load(h: &history::Store) -> Result<Stats, String> {
         let s = Stats::new();
-        let bad = h.read(|p| {
+        h.read(|p| {
             s.add(p);
             true
         })?;
-        Ok((s, bad))
+        Ok(s)
     }
 
     fn w(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {

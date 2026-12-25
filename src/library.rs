@@ -1,8 +1,9 @@
 //! Indexes the tunes under the user's music folders: path, size and
-//! modification time, and metadata read from each file. The index is a JSON
-//! file; rescans only read new or changed files.
+//! modification time, and metadata read from each file. The index lives in
+//! the database (see `db`) and is also held in memory; changes are written
+//! to it row by row, and rescans only read new or changed files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -10,7 +11,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::Db;
 use crate::player;
+use crate::search;
 use crate::trackid;
 use crate::util::{self, rfc3339};
 
@@ -77,22 +80,13 @@ impl Track {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Index {
-    version: i64,
-    #[serde(default)]
-    roots: Vec<String>,
-    #[serde(default)]
-    tracks: Vec<Track>,
-}
-
-/// Index version 2 added the checksum and album, genre, year, track number and
-/// tracker, 3 the lyrics flag; older entries are read again on the next scan.
-const INDEX_VERSION: i64 = 3;
-
 struct Inner {
     roots: Vec<String>,
     tracks: HashMap<String, Track>,
+    /// Checksum -> path of a track with it. May name a track that is gone.
+    sums: HashMap<String, String>,
+    /// Tracks changed in memory and not yet written to the database.
+    dirty: HashSet<String>,
     /// Bumped on every change.
     rev: u64,
     sorted: Option<(u64, Arc<Vec<Track>>)>,
@@ -100,10 +94,8 @@ struct Inner {
 
 /// Safe for concurrent use.
 pub struct Library {
-    path: PathBuf,
+    db: Arc<Db>,
     inner: RwLock<Inner>,
-    /// Serializes writes of the index file.
-    save_lock: Mutex<()>,
 }
 
 /// What a scan did.
@@ -117,37 +109,42 @@ pub struct Stats {
 }
 
 impl Library {
-    /// Loads the index at `path`; a missing file gives an empty library. The
-    /// message is for a damaged index (the library then starts empty).
-    pub fn open(path: &Path) -> (Library, Option<String>) {
+    /// Loads the library from the database. The message is for a database
+    /// that could not be read (the library then starts empty).
+    pub fn open(db: Arc<Db>) -> (Library, Option<String>) {
         let mut inner = Inner {
             roots: vec![],
             tracks: HashMap::new(),
+            sums: HashMap::new(),
+            dirty: HashSet::new(),
             rev: 0,
             sorted: None,
         };
+        let loaded = db.with(|c| {
+            let roots = c
+                .prepare("SELECT path FROM root ORDER BY pos")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut st = c.prepare(&format!("SELECT {COLUMNS} FROM track"))?;
+            let tracks = st
+                .query_map([], track_of_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((roots, tracks))
+        });
         let mut err = None;
-        match std::fs::read(path) {
-            Ok(data) => match serde_json::from_slice::<Index>(&data) {
-                Ok(ix) => {
-                    inner.roots = ix.roots;
-                    for mut t in ix.tracks {
-                        if ix.version < INDEX_VERSION {
-                            t.size = -1; // stale: the next scan reads it again
-                        }
-                        inner.tracks.insert(t.path.clone(), t);
-                    }
+        match loaded {
+            Ok((roots, tracks)) => {
+                inner.roots = roots;
+                for t in tracks {
+                    inner.put(t);
                 }
-                Err(e) => err = Some(format!("library.json: {e}")),
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => err = Some(e.to_string()),
+            }
+            Err(e) => err = Some(format!("library: {e}")),
         }
         (
             Library {
-                path: path.to_path_buf(),
+                db,
                 inner: RwLock::new(inner),
-                save_lock: Mutex::new(()),
             },
             err,
         )
@@ -200,7 +197,12 @@ impl Library {
         if sum.is_empty() {
             return None;
         }
-        self.r().tracks.values().find(|t| t.sum == sum).cloned()
+        let g = self.r();
+        match g.sums.get(sum).and_then(|p| g.tracks.get(p)) {
+            Some(t) if t.sum == sum => Some(t.clone()),
+            // The remembered one is gone or changed: look for another.
+            _ => g.tracks.values().find(|t| t.sum == sum).cloned(),
+        }
     }
 
     pub fn get(&self, path: &str) -> Option<Track> {
@@ -223,6 +225,7 @@ impl Library {
             return false;
         }
         t.duration_ms = ms;
+        g.dirty.insert(path.to_string());
         g.rev += 1;
         true
     }
@@ -359,26 +362,96 @@ impl Library {
         }
         st.removed = old.keys().filter(|p| !next.contains_key(*p)).count();
 
+        // What the database must change: what was read or left unsaved, and what
+        // is gone.
+        let dirty = std::mem::take(&mut self.w().dirty);
+        let gone: Vec<&String> = old.keys().filter(|p| !next.contains_key(*p)).collect();
+        let kept = dirty.iter().filter_map(|p| next.get(p));
+        let fresh = next
+            .values()
+            .filter(|t| old.get(&t.path).is_none_or(|o| o != *t));
+        let write: HashMap<&str, &Track> =
+            kept.chain(fresh).map(|t| (t.path.as_str(), t)).collect();
+        let saved = self.db.transaction(|tx| {
+            for p in &gone {
+                tx.execute("DELETE FROM track WHERE path = ?1", [p])?;
+            }
+            for t in write.values() {
+                write_track(tx, t)?;
+            }
+            tx.execute("DELETE FROM root", [])?;
+            for (i, r) in abs.iter().enumerate() {
+                tx.execute("INSERT INTO root(pos, path) VALUES (?1, ?2)", (i as i64, r))?;
+            }
+            Ok(())
+        });
+        if let Err(e) = saved {
+            self.w().dirty.extend(dirty);
+            return Err(e);
+        }
         {
             let mut g = self.w();
             g.roots = abs;
-            g.tracks = next;
+            g.sums.clear();
+            g.tracks.clear();
+            for (_, t) in next {
+                g.put(t);
+            }
             g.rev += 1;
         }
-        self.save().map_err(|e| e.to_string())?;
         Ok(st)
     }
 
-    /// Writes the index atomically.
-    pub fn save(&self) -> std::io::Result<()> {
-        let _g = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let ix = Index {
-            version: INDEX_VERSION,
-            roots: self.roots(),
-            tracks: (*self.tracks()).clone(),
+    /// Writes the tracks changed since the last write to the database.
+    pub fn save(&self) -> Result<(), String> {
+        let (dirty, list): (HashSet<String>, Vec<Track>) = {
+            let mut g = self.w();
+            let dirty = std::mem::take(&mut g.dirty);
+            let list = dirty
+                .iter()
+                .filter_map(|p| g.tracks.get(p).cloned())
+                .collect();
+            (dirty, list)
         };
-        let data = serde_json::to_vec(&ix)?;
-        util::write_atomic(&self.path, &data)
+        if list.is_empty() {
+            return Ok(());
+        }
+        let r = self.db.transaction(|tx| {
+            for t in &list {
+                write_track(tx, t)?;
+            }
+            Ok(())
+        });
+        if r.is_err() {
+            self.w().dirty.extend(dirty);
+        }
+        r
+    }
+
+    /// The paths of the tracks whose text has every word of the query inside
+    /// it (anywhere in a word), found with the full-text index. None when the
+    /// index cannot tell: a word of fewer than three letters, or no words.
+    pub fn search(&self, query: &str) -> Option<HashSet<String>> {
+        let words = search::words(&search::fold(query));
+        if words.is_empty() || words.iter().any(|w| w.chars().count() < 3) {
+            return None;
+        }
+        let _ = self.save();
+        let m = words
+            .iter()
+            .map(|w| format!("\"{w}\""))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        self.db
+            .with(|c| {
+                c.prepare_cached(
+                    "SELECT t.path FROM track_fts f JOIN track t ON t.id = f.rowid
+                     WHERE track_fts MATCH ?1",
+                )?
+                .query_map([m], |r| r.get::<_, String>(0))?
+                .collect::<Result<HashSet<_>, _>>()
+            })
+            .ok()
     }
 
     /// The track at `path`, reading the file when the library does not hold it
@@ -395,7 +468,8 @@ impl Library {
         }
         let t = read(path, md.len() as i64, mtime_nanos(&md));
         let mut g = self.w();
-        g.tracks.insert(path.to_string(), t.clone());
+        g.dirty.insert(path.to_string());
+        g.put(t.clone());
         g.rev += 1;
         if t.error.is_empty() { Some(t) } else { None }
     }
@@ -414,6 +488,103 @@ impl Library {
             .filter(|(p, t)| t.error.is_empty() && under(p, &g.roots))
             .count()
     }
+}
+
+impl Inner {
+    /// Holds a track, replacing the one at its path.
+    fn put(&mut self, t: Track) {
+        if !t.sum.is_empty() {
+            self.sums.insert(t.sum.clone(), t.path.clone());
+        }
+        self.tracks.insert(t.path.clone(), t);
+    }
+}
+
+/// The columns of `track` that make a `Track`, in the order `track_of_row` reads.
+const COLUMNS: &str = "path, size, mtime, sum, title, artist, album, genre, year, track_no, \
+                       tracker, format, kind, backend, lyrics, duration_ms, error";
+
+fn track_of_row(r: &rusqlite::Row) -> rusqlite::Result<Track> {
+    Ok(Track {
+        path: r.get(0)?,
+        size: r.get(1)?,
+        mod_time: r.get(2)?,
+        sum: r.get(3)?,
+        title: r.get(4)?,
+        artist: r.get(5)?,
+        album: r.get(6)?,
+        genre: r.get(7)?,
+        year: r.get(8)?,
+        track_no: r.get(9)?,
+        tracker: r.get(10)?,
+        format: r.get(11)?,
+        kind: r.get(12)?,
+        backend: r.get(13)?,
+        lyrics: r.get::<_, i64>(14)? != 0,
+        duration_ms: r.get(15)?,
+        error: r.get(16)?,
+    })
+}
+
+/// The folded text the full-text index searches: what `model::filter` looks
+/// in, so that both find the same tracks.
+fn search_text(t: &Track) -> String {
+    let folder = Path::new(&t.path)
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    search::fold(
+        &[
+            t.name().as_str(),
+            &t.artist,
+            &t.album,
+            &t.genre,
+            &t.year,
+            &t.format,
+            &folder,
+            &util::base_name(&t.path),
+        ]
+        .join(" "),
+    )
+}
+
+/// Inserts a track, or updates the one at its path.
+fn write_track(c: &rusqlite::Connection, t: &Track) -> rusqlite::Result<()> {
+    c.prepare_cached(
+        "INSERT INTO track(path, size, mtime, sum, title, artist, album, genre, year, track_no,
+                           tracker, format, kind, backend, lyrics, duration_ms, error, search)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+         ON CONFLICT(path) DO UPDATE SET
+            size = excluded.size, mtime = excluded.mtime, sum = excluded.sum,
+            title = excluded.title, artist = excluded.artist, album = excluded.album,
+            genre = excluded.genre, year = excluded.year, track_no = excluded.track_no,
+            tracker = excluded.tracker, format = excluded.format, kind = excluded.kind,
+            backend = excluded.backend, lyrics = excluded.lyrics,
+            duration_ms = excluded.duration_ms, error = excluded.error,
+            search = excluded.search",
+    )?
+    .execute(rusqlite::params![
+        t.path,
+        t.size,
+        t.mod_time,
+        t.sum,
+        t.title,
+        t.artist,
+        t.album,
+        t.genre,
+        t.year,
+        t.track_no,
+        t.tracker,
+        t.format,
+        t.kind,
+        t.backend,
+        t.lyrics as i64,
+        t.duration_ms,
+        t.error,
+        search_text(t),
+    ])
+    .map(|_| ())
 }
 
 #[cfg(unix)]
@@ -509,14 +680,35 @@ mod tests {
         assert_eq!(track_no("x"), 0);
     }
 
+    fn put(db: &Db, tracks: &[Track]) {
+        db.transaction(|tx| {
+            for t in tracks {
+                write_track(tx, t)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
     #[test]
-    fn index_round_trips_in_the_go_format() {
-        let json = r#"{"version":3,"roots":["/m"],"tracks":[{"path":"/m/a.xm","size":10,"mtime":"2025-12-19T07:50:00.5+03:30","title":"A","format":"XM","type":"xm","duration_ms":1000}]}"#;
-        let dir = std::env::temp_dir().join(format!("mozvox-lib-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("library.json");
-        std::fs::write(&f, json).unwrap();
-        let (lib, err) = Library::open(&f);
+    fn changes_are_written_to_the_database_and_kept_across_opens() {
+        let db = Db::memory();
+        put(
+            &db,
+            &[Track {
+                path: "/m/a.xm".into(),
+                size: 10,
+                title: "A".into(),
+                format: "XM".into(),
+                kind: "xm".into(),
+                duration_ms: 1000,
+                sum: "abc".into(),
+                ..Default::default()
+            }],
+        );
+        db.with(|c| c.execute("INSERT INTO root(pos, path) VALUES (0, '/m')", []))
+            .unwrap();
+        let (lib, err) = Library::open(db.clone());
         assert!(err.is_none());
         let t = lib.get("/m/a.xm").unwrap();
         assert_eq!(
@@ -526,20 +718,78 @@ mod tests {
         assert_eq!(t.name(), "A");
         assert_eq!(lib.tracks().len(), 1);
         assert!(lib.in_folders("/m/a.xm") && lib.count_in_folders() == 1);
+        assert_eq!(
+            lib.by_sum("abc").map(|t| t.path).as_deref(),
+            Some("/m/a.xm")
+        );
+        assert_eq!(lib.by_sum("").map(|t| t.path), None);
+        // A change is written to the database, and a new open sees it.
+        assert!(lib.set_duration("/m/a.xm", Duration::from_secs(5)));
         lib.save().unwrap();
-        let (lib2, _) = Library::open(&f);
-        assert_eq!(lib2.get("/m/a.xm").unwrap(), t);
-        std::fs::remove_dir_all(dir).ok();
+        let (lib2, _) = Library::open(db);
+        assert_eq!(lib2.get("/m/a.xm").unwrap().duration_ms, 5000);
+    }
+
+    /// `cargo test -- --nocapture bench` prints the time of a search.
+    #[test]
+    fn bench_search_of_a_big_library() {
+        let db = Db::memory();
+        db.transaction(|tx| {
+            for i in 0..50_000 {
+                write_track(
+                    tx,
+                    &Track {
+                        path: format!("/m/artist {}/album {}/track {i}.mp3", i % 500, i % 50),
+                        title: format!("Song number {i} of the chip tune"),
+                        artist: format!("Artist {}", i % 500),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (lib, _) = Library::open(db);
+        let t = std::time::Instant::now();
+        let n = lib.search("number 4999").unwrap().len();
+        println!("search among 50000: {n} found in {:?}", t.elapsed());
+        assert_eq!(n, 15); // 4999, x4999 (4), 49990..49999
     }
 
     #[test]
-    fn a_damaged_index_starts_empty() {
-        let dir = std::env::temp_dir().join(format!("mozvox-lib2-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("library.json");
-        std::fs::write(&f, "{nope").unwrap();
-        let (lib, err) = Library::open(&f);
-        assert!(err.is_some() && lib.len() == 0);
-        std::fs::remove_dir_all(dir).ok();
+    fn full_text_search_finds_parts_of_words_in_any_field() {
+        let db = Db::memory();
+        db.transaction(|tx| {
+            for (path, title, artist) in [
+                ("/m/Chip Tunes/a.xm", "Moonlight Sonata", "Beethoven"),
+                ("/m/b.xm", "Café du Monde", "Zaz"),
+                ("/m/c.xm", "کتاب", ""),
+            ] {
+                write_track(
+                    tx,
+                    &Track {
+                        path: path.into(),
+                        title: title.into(),
+                        artist: artist.into(),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (lib, _) = Library::open(db);
+        let found = |q: &str| {
+            let mut v: Vec<String> = lib.search(q).unwrap().into_iter().collect();
+            v.sort();
+            v
+        };
+        assert_eq!(found("moonl"), vec!["/m/Chip Tunes/a.xm"]);
+        assert_eq!(found("cafe monde"), vec!["/m/b.xm"]); // folded, every word
+        assert_eq!(found("beet chip"), vec!["/m/Chip Tunes/a.xm"]); // artist and folder
+        assert_eq!(found("کتاب"), vec!["/m/c.xm"]);
+        assert!(found("nothing").is_empty());
+        assert!(lib.search("mo").is_none()); // too short for the index
+        assert!(lib.search("").is_none());
     }
 }

@@ -15,6 +15,8 @@ export struct Row {
     track-no: string,
     fav: bool,
     lyrics: bool,
+    /// The file cannot be played (missing, or not a song).
+    err: bool,
     selected: bool,
     has-cover: bool,
     cover: image,
@@ -27,6 +29,10 @@ export struct PlaylistItem {
     /// The name cut to fit a menu.
     menu-name: string,
     initial: string,
+    /// The font of the initial: "" for the default one.
+    initial-font: string,
+    /// How many songs, for the tooltip; "" for a smart playlist.
+    songs: string,
     smart: bool,
     has-thumb: bool,
     thumb: image,
@@ -106,7 +112,8 @@ export global App {
     in property <int> extra-chars;
     in property <bool> reorderable;
     in property <bool> removable;
-    in property <int> drop-line: -1;
+    // A playlist takes files and folders dropped on its list.
+    in property <bool> accepts-files;
     in property <string> search-placeholder: "Search the library";
     in property <bool> view-has-add-all;
     // MP3 export needs the mozvox-core library.
@@ -119,6 +126,9 @@ export global App {
     in property <[PlaylistItem]> playlists;
     in property <string> library-count;
     in property <string> queue-count;
+    // The whole numbers, for the tooltips of the short ones.
+    in property <string> library-count-tip;
+    in property <string> queue-count-tip;
     in property <string> scan-text;
     in property <string> convert-text;
     in-out property <bool> sidebar-collapsed;
@@ -187,6 +197,18 @@ export global App {
     in-out property <bool> window-active: true;
     in-out property <bool> keys-focused: true;
     in-out property <bool> search-focused;
+    // Counts the requests to put the cursor in the search box.
+    in-out property <int> search-focus-tick;
+    // Counts the requests to give the keyboard back to the shortcuts (after a click in a list).
+    in-out property <int> keys-focus-tick;
+    // The row the list should scroll into view, and a count of the requests.
+    in-out property <int> reveal-row: -1;
+    in-out property <int> reveal-tick;
+    // How many rows a page of the list holds (the list sets it).
+    in-out property <int> page-rows: 10;
+    // The edge a key tried to go past (-1 top, 1 bottom), and a count of the times.
+    in-out property <int> edge;
+    in-out property <int> edge-tick;
     in-out property <bool> drawer-open;
     in-out property <float> zoom: 1;
 }
@@ -209,7 +231,11 @@ export global Logic {
     callback remove-selected();
     callback activate-selection();
     callback select-move(int, bool);
-    callback rows-moved-to(int);
+    // Home (0), End (1), Page Up (2) or Page Down (3), with Shift extending the selection.
+    callback select-jump(int, bool);
+    // Rows or files dragged over the list; the place is a row index, -1 for the end.
+    pure callback can-drop-rows(data-transfer) -> DragAction;
+    callback dropped-rows(data-transfer, int);
     pure callback drag-data(int) -> data-transfer;
     callback add-folder();
     callback rescan();
@@ -220,10 +246,20 @@ export global Logic {
     callback rename-view();
     callback delete-view();
     callback reveal-playing();
+    callback select-all();
+    callback like-selected();
+    callback undo();
+    // Up or down in the search box: into the songs found.
+    callback search-arrow(int);
+    callback copy-rows();
+    callback cut-rows();
+    callback paste-rows();
+    callback redo();
 
     // Sidebar playlists.
     callback play-view(string);
     callback playlist-menu(int, string);
+    callback library-menu(string);
     callback new-playlist();
     callback cancel-scan();
     callback cancel-convert();
@@ -252,6 +288,7 @@ export global Logic {
 
     // Lyrics.
     callback toggle-lyrics();
+    callback toggle-lyrics-follow();
     callback seek-to-seconds(float);
     callback copy-lyrics();
     callback save-lyrics();
@@ -280,6 +317,13 @@ export global Logic {
     callback open-settings();
     callback open-sound();
     callback open-about();
+    callback open-help();
+    callback open-switcher();
+    callback open-palette();
+    // Goes to the next (1) or previous (-1) playlist of the sidebar.
+    callback cycle-playlist(int);
+    // Escape, when no dialog has the focus: closes the dialog on top.
+    callback escape();
     callback quit();
     callback focus-search-requested();
     callback paste-files();

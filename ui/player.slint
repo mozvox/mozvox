@@ -1,53 +1,7 @@
 import { Theme } from "theme.slint";
 import { Ic } from "icons.slint";
-import { Icon, IconButton } from "widgets.slint";
+import { Icon, IconButton, Marquee } from "widgets.slint";
 import { App, Logic } from "state.slint";
-
-/// One line of text that, when it is wider than its room, scrolls to its end while the pointer is on it.
-component Marquee inherits Rectangle {
-    in property <string> text;
-    in property <length> font-size: 0.875rem;
-    in property <int> font-weight: 400;
-    in property <brush> text-color: Theme.text;
-    in property <brush> fade-to: Theme.surface;
-    callback clicked();
-    callback right-clicked();
-    property <length> over: Math.max(label.preferred-width - root.width, 0px);
-    property <bool> hover: touch.has-hover;
-    clip: true;
-    min-width: 0;
-    horizontal-stretch: 1;
-    height: label.preferred-height;
-    background: transparent;
-
-    label := Text {
-        text: root.text;
-        font-size: root.font-size;
-        font-weight: root.font-weight;
-        color: root.text-color;
-        wrap: no-wrap;
-        x: root.hover && root.over > 0 ? -root.over : 0;
-        animate x {
-            duration: root.hover ? root.over / 28px * 1s : Math.min(root.over / 140px * 1s, 400ms);
-            easing: root.hover ? linear : ease-out;
-        }
-    }
-    // The text fades where it runs off an edge, also while it scrolls.
-    if root.over > 0 && label.x > -root.over + 0.5px: Rectangle {
-        x: parent.width - 1.125rem;
-        width: 1.125rem;
-        background: @linear-gradient(90deg, transparent 0%, root.fade-to 100%);
-    }
-    if root.over > 0 && label.x < -0.5px: Rectangle {
-        x: 0;
-        width: 1.125rem;
-        background: @linear-gradient(90deg, root.fade-to 0%, transparent 100%);
-    }
-    touch := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => { root.clicked(); }
-    }
-}
 
 /// The seek bar: the track, what has played, and the handle.
 component SeekBar inherits Rectangle {

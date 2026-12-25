@@ -230,6 +230,30 @@ pub fn clipboard_files() -> Vec<String> {
 }
 
 #[cfg(not(windows))]
+/// Puts files on the clipboard, as a file manager's copy does.
+pub fn copy_files(paths: &[String]) -> bool {
+    let mut list = String::new();
+    for p in paths {
+        list.push_str("file://");
+        for b in p.bytes() {
+            if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+                list.push(b as char);
+            } else {
+                list.push_str(&format!("%{b:02X}"));
+            }
+        }
+        list.push_str("\r\n");
+    }
+    pipe_to(
+        &[
+            ("wl-copy", &["--type", "text/uri-list"][..]),
+            ("xclip", &["-selection", "clipboard", "-t", "text/uri-list"]),
+        ],
+        list.as_bytes(),
+    )
+}
+
+#[cfg(not(windows))]
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -556,6 +580,16 @@ pub fn copy_png(data: &[u8]) -> bool {
     .is_some();
     let _ = std::fs::remove_file(&file);
     ok
+}
+
+/// Puts files on the clipboard, as Explorer's copy does.
+#[cfg(windows)]
+pub fn copy_files(paths: &[String]) -> bool {
+    powershell(
+        "Set-Clipboard -Path ($env:MV_FILES -split \"`n\")",
+        &[("MV_FILES", paths.join("\n").into())],
+    )
+    .is_some()
 }
 
 /// Files on the clipboard (a copied selection in Explorer).

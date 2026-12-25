@@ -38,11 +38,18 @@ impl Shell {
             }};
         }
 
+        self.wire_commands(ui);
+
         // Navigation.
         on!(on_pick_view, |sh, v| sh.pick_view(v.as_str()));
         on!(on_back_to_home, |sh| sh.set_view(VIEW_HOME));
         on!(on_query_changed, |sh, q| {
-            sh.st.borrow_mut().query = q.to_string();
+            {
+                // A new search starts from no selection.
+                let mut st = sh.st.borrow_mut();
+                st.query = q.to_string();
+                st.anchor = None;
+            }
             sh.apply_view_state();
             sh.refresh_list();
             if sh.st.borrow().view == VIEW_HOME {
@@ -88,7 +95,11 @@ impl Shell {
         });
         on!(on_select_move, |sh, dir, extend| sh
             .select_move(dir, extend));
-        on!(on_rows_moved_to, |sh, to| sh.rows_moved_to(to as usize));
+        {
+            let sh = self.clone();
+            l.on_can_drop_rows(move |data| sh.can_drop_rows(&data));
+        }
+        on!(on_dropped_rows, |sh, data, at| sh.dropped_rows(&data, at));
         {
             let sh = self.clone();
             l.on_drag_data(move |i| {
@@ -118,33 +129,61 @@ impl Shell {
             sh.m.bump();
         });
         on!(on_rename_view, |sh| {
-            if let Some(id) = sh
+            // Take the id first: the borrow must end before the call.
+            let id = sh
                 .st
                 .borrow()
                 .view
                 .strip_prefix(PL_PREFIX)
-                .map(String::from)
-            {
+                .map(String::from);
+            if let Some(id) = id {
                 sh.rename_playlist(&id);
             }
         });
         on!(on_delete_view, |sh| {
-            if let Some(id) = sh
+            // Take the id first: the borrow must end before the call.
+            let id = sh
                 .st
                 .borrow()
                 .view
                 .strip_prefix(PL_PREFIX)
-                .map(String::from)
-            {
+                .map(String::from);
+            if let Some(id) = id {
                 sh.delete_playlist(&id);
             }
         });
+        on!(on_select_jump, |sh, kind, extend| sh
+            .select_jump(kind, extend));
         on!(on_reveal_playing, |sh| sh.reveal_soon());
 
         // The sidebar's playlists.
         on!(on_play_view, |sh, v| sh.play_from_start(v.as_str()));
         on!(on_playlist_menu, |sh, i, action| sh
             .playlist_menu(i as usize, action.as_str()));
+        on!(on_library_menu, |sh, action| match action.as_str() {
+            "play" => sh.play_from_start("library"),
+            "enqueue" => {
+                let m = sh.m.clone();
+                let probed = Self::probed_hook();
+                crate::crash::spawn("library rows", move || {
+                    let paths: Vec<String> = m
+                        .rows("library", &probed)
+                        .into_iter()
+                        .map(|r| r.path)
+                        .collect();
+                    super::shell::post(move |sh| sh.enqueue(paths, false));
+                });
+            }
+            "add-folder" => sh.choose_folder(),
+            "rescan" => sh.rescan(),
+            "manage" => {
+                sh.open_settings();
+                if let Some(ui) = sh.ui() {
+                    ui.global::<SettingsDlg>().set_tab(1);
+                }
+            }
+            _ => {}
+        });
         on!(on_new_playlist, |sh| {
             sh.st.borrow_mut().pending_tracks.clear();
             sh.open_name_dialog(0, "");
@@ -185,7 +224,19 @@ impl Shell {
         on!(on_dropped_window, |sh, data| {
             if let Ok(files) = data.file_paths() {
                 let files: Vec<String> = files.map(|p| p.to_string_lossy().into_owned()).collect();
-                sh.open_inputs(files, true);
+                // In the library, a dropped folder joins the library; the rest
+                // is added to the queue as anywhere else.
+                if sh.st.borrow().view != VIEW_LIBRARY {
+                    sh.open_inputs(files, true);
+                    return;
+                }
+                let (dirs, rest): (Vec<String>, Vec<String>) = files
+                    .into_iter()
+                    .partition(|f| std::path::Path::new(f).is_dir());
+                sh.add_library_folders(&dirs);
+                if !rest.is_empty() {
+                    sh.open_inputs(rest, true);
+                }
             }
         });
 
@@ -214,12 +265,14 @@ impl Shell {
         on!(on_toggle_now_fav, |sh| sh.toggle_now_fav());
         on!(on_show_playing, |sh| sh.show_playing());
         on!(on_now_details, |sh| {
-            if let Some(p) = sh.st.borrow().now.as_ref().map(|n| n.path.clone()) {
+            let p = sh.st.borrow().now.as_ref().map(|n| n.path.clone());
+            if let Some(p) = p {
                 sh.show_info(&p);
             }
         });
         on!(on_copy_now_path, |sh| {
-            if let Some(p) = sh.st.borrow().now.as_ref().map(|n| n.path.clone()) {
+            let p = sh.st.borrow().now.as_ref().map(|n| n.path.clone());
+            if let Some(p) = p {
                 sh.copy_text(&p, "Path copied");
             }
         });
@@ -276,6 +329,7 @@ impl Shell {
     }
 
     pub fn pick_view(self: &Rc<Self>, view: &str) {
+        self.focus_keys();
         if let Some(ui) = self.ui() {
             let a = ui.global::<App>();
             a.set_drawer_open(false);
@@ -384,6 +438,69 @@ impl Shell {
         }
     }
 
+    /// What the list does with a drag: its own rows are moved, files and
+    /// folders go into a playlist; anything else is not taken.
+    fn can_drop_rows(&self, data: &DataTransfer) -> DragAction {
+        if let Some(p) = payload(data) {
+            return match p {
+                Payload::Rows { view, .. } if view == self.st.borrow().view => DragAction::Move,
+                _ => DragAction::None,
+            };
+        }
+        let accepts = self
+            .ui()
+            .is_some_and(|ui| ui.global::<App>().get_accepts_files());
+        if accepts && data.has_file_paths() {
+            DragAction::Copy
+        } else {
+            DragAction::None
+        }
+    }
+
+    /// A drop on the list, before row `at` (-1: at the end).
+    fn dropped_rows(self: &Rc<Self>, data: &DataTransfer, at: i32) {
+        if let Some(p) = payload(data) {
+            if let Payload::Rows { view, .. } = p {
+                if view == self.st.borrow().view {
+                    let to = usize::try_from(at).unwrap_or(self.st.borrow().rows.len());
+                    self.rows_moved_to(to);
+                }
+            }
+            return;
+        }
+        let Ok(files) = data.file_paths() else { return };
+        let files: Vec<String> = files.map(|p| p.to_string_lossy().into_owned()).collect();
+        // Rows only stand for places while the list is in the playlist's order.
+        let reorderable = self
+            .ui()
+            .is_some_and(|ui| ui.global::<App>().get_reorderable());
+        let at = usize::try_from(at).ok().filter(|_| reorderable);
+        let Some(id) = self
+            .st
+            .borrow()
+            .view
+            .strip_prefix(PL_PREFIX)
+            .map(String::from)
+        else {
+            return;
+        };
+        let m = self.m.clone();
+        crate::crash::spawn("drop files", move || {
+            let (paths, _) = m.expand(&files);
+            super::shell::post(move |sh| {
+                if paths.is_empty() {
+                    sh.toast("Nothing playable there");
+                    return;
+                }
+                match sh.m.insert_into_playlist(&id, at, &paths) {
+                    Ok(name) => sh.toast(&format!("Added {} to “{}”", paths.len(), name)),
+                    Err(e) => sh.toast(&e),
+                }
+                sh.reload_playlists();
+            });
+        });
+    }
+
     /// Moves the dragged rows to a place in the queue or playlist shown.
     fn rows_moved_to(self: &Rc<Self>, to: usize) {
         let (view, order) = {
@@ -475,7 +592,7 @@ impl Shell {
         }
     }
 
-    fn remove_selected_rows(self: &Rc<Self>, view: &str, rows: &[model::RowData]) {
+    pub fn remove_selected_rows(self: &Rc<Self>, view: &str, rows: &[model::RowData]) {
         let idx: Vec<usize> = rows
             .iter()
             .filter(|r| r.idx >= 0)
@@ -548,7 +665,7 @@ impl Shell {
                 if let Some(ui) = self.ui() {
                     let c = ui.global::<ConfirmDlg>();
                     c.set_title(format!("Delete “{}”?", pl.name).into());
-                    c.set_message(format!("{what} This can't be undone.").into());
+                    c.set_message(what.as_str().into());
                     c.set_ok_text("Delete".into());
                     c.set_open(true);
                 }
@@ -558,7 +675,7 @@ impl Shell {
     }
 
     pub fn remove_playlist(self: &Rc<Self>, id: &str) {
-        let _ = self.m.lists.delete(id);
+        self.m.delete_playlist(id);
         if self.st.borrow().view == format!("{PL_PREFIX}{id}") {
             self.set_view(VIEW_LIBRARY);
         }
@@ -895,6 +1012,30 @@ impl Shell {
     pub fn add_folder(self: &Rc<Self>, dir: &str) {
         self.m.add_folder(dir, Self::scan_progress());
         self.refresh_settings_dialog();
+    }
+
+    /// Adds dropped folders to the library, leaving out those it already has
+    /// (the same folder, or one inside another).
+    pub fn add_library_folders(self: &Rc<Self>, dirs: &[String]) {
+        if dirs.is_empty() {
+            return;
+        }
+        let mut have = self.m.set.get().library.folders;
+        let mut added = 0;
+        for d in dirs {
+            let d = crate::playlist::clean(std::path::Path::new(d))
+                .to_string_lossy()
+                .into_owned();
+            if !crate::library::under(&d, &have) {
+                have.push(d.clone());
+                self.m.add_folder(&d, Self::scan_progress());
+                added += 1;
+            }
+        }
+        self.refresh_settings_dialog();
+        if added == 0 {
+            self.toast("Already in the library");
+        }
     }
 
     pub fn remove_folder(self: &Rc<Self>, dir: &str) {

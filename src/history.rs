@@ -1,28 +1,22 @@
 //! Records every play for listening reports and smart playlists: when it
-//! started, how long was listened, where it stopped and why. A `Store` keeps
-//! two files in its directory:
-//!
-//! * `tracks.json`: every track ever played, keyed by a checksum of the file's
-//!   content, one entry per line.
-//! * `plays.jsonl`: one JSON object per play, appended:
-//!   `{"at":1790000000,"id":"3f0c9a1b2d4e5f60","heard":75000,"pos":90000,"end":"skipped"}`
+//! started, how long was listened, where it stopped and why. The plays are in
+//! the database's `play` table, and `played` has every track ever played,
+//! keyed by a checksum of the file's content.
 //!
 //! A track is its content, so a moved or renamed file keeps its history: the
 //! next play finds the checksum and updates the path. `at` is the start in
-//! Unix seconds, `heard` and `pos` are milliseconds; `end` and `pos` are left
-//! out for a play that finished. Appending a line never rewrites the file, and
-//! a crash can damage at most the last line, which readers skip.
+//! Unix seconds, `heard` and `pos` are milliseconds; `reason` and `pos` are
+//! left empty for a play that finished.
 
-use std::collections::{BTreeMap, HashMap};
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::db::Db;
 use crate::trackid;
 
 // Reasons a play ended.
@@ -55,39 +49,6 @@ pub struct Play {
     pub error: String,
 }
 
-/// An entry of tracks.json.
-#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq)]
-pub struct Track {
-    pub path: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub ext: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub title: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub artist: String,
-    #[serde(default, rename = "ms", skip_serializing_if = "is_zero")]
-    pub length_ms: i64,
-}
-
-fn is_zero(n: &i64) -> bool {
-    *n == 0
-}
-
-/// A play in plays.jsonl.
-#[derive(Serialize, Deserialize, Default)]
-struct Line {
-    at: i64,
-    id: String,
-    heard: i64,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pos: i64,
-    /// Empty: finished.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    end: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    err: String,
-}
-
 /// What the history needs to know of an ended play (see `engine::Ended`).
 #[derive(Clone, Debug, Default)]
 pub struct Ended {
@@ -110,56 +71,27 @@ struct FileSum {
     id: String,
 }
 
-struct Inner {
-    tracks: BTreeMap<String, Track>,
-    plays: Option<File>,
-    sums: HashMap<String, FileSum>,
-}
-
-/// The history in a directory. Safe for concurrent use.
+/// The history in the database. Safe for concurrent use.
 pub struct Store {
-    dir: PathBuf,
-    inner: Mutex<Inner>,
+    db: Arc<Db>,
+    sums: Mutex<HashMap<String, FileSum>>,
+    closed: AtomicBool,
 }
-
-const TRACKS_FILE: &str = "tracks.json";
-const PLAYS_FILE: &str = "plays.jsonl";
 
 impl Store {
-    /// Opens (creating) the history in `dir`.
-    pub fn open(dir: &Path) -> Result<Store, String> {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let tracks = match std::fs::read(dir.join(TRACKS_FILE)) {
-            Ok(data) => serde_json::from_slice(&data).map_err(|e| format!("{TRACKS_FILE}: {e}"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => return Err(e.to_string()),
-        };
-        let plays = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(dir.join(PLAYS_FILE))
-            .map_err(|e| e.to_string())?;
+    pub fn open(db: Arc<Db>) -> Result<Store, String> {
         Ok(Store {
-            dir: dir.to_path_buf(),
-            inner: Mutex::new(Inner {
-                tracks,
-                plays: Some(plays),
-                sums: HashMap::new(),
-            }),
+            db,
+            sums: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
         })
-    }
-
-    fn g(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether no play has been recorded.
     pub fn is_empty(&self) -> bool {
-        let g = self.g();
-        match &g.plays {
-            None => true,
-            Some(f) => f.metadata().map(|m| m.len() == 0).unwrap_or(false),
-        }
+        self.db
+            .with(|c| c.query_row("SELECT NOT EXISTS (SELECT 1 FROM play)", [], |r| r.get(0)))
+            .unwrap_or(true)
     }
 
     /// Stores the play an event describes. None for events that are not plays:
@@ -168,67 +100,55 @@ impl Store {
         if e.reason == CLOSED && e.listened_ms == 0 {
             return Ok(None);
         }
+        if self.closed.load(Ordering::Relaxed) {
+            return Err("history closed".into());
+        }
         let ext = if e.kind.is_empty() {
             crate::util::ext_of(&e.path)
         } else {
             e.kind.clone()
         };
-        let l = Line {
+        let sum = self.checksum(&e.path);
+        // A play that finished has no reason and no position.
+        let (reason, pos) = if e.reason == FINISHED {
+            ("", 0)
+        } else {
+            (e.reason.as_str(), e.position_ms)
+        };
+        let err = e.error.clone().unwrap_or_default();
+        let line = Line {
             at: e.started,
-            id: self.checksum(&e.path),
+            sum: &sum,
             heard: e.listened_ms,
-            pos: e.position_ms,
-            end: e.reason.clone(),
-            err: e.error.clone().unwrap_or_default(),
+            pos,
+            reason,
+            err: &err,
         };
-        let t = Track {
-            path: e.path.clone(),
-            ext,
-            title: e.title.clone(),
-            artist: e.artist.clone(),
-            length_ms: e.duration_ms,
-        };
-        let mut g = self.g();
-        if g.plays.is_none() {
-            return Err("history closed".into());
-        }
-        if update(&mut g.tracks, &l.id, t) {
-            self.save_tracks(&g.tracks).map_err(|e| e.to_string())?;
-        }
-        append(g.plays.as_mut().unwrap(), l_clone(&l)).map_err(|e| e.to_string())?;
-        Ok(Some(resolve(&g.tracks, &l)))
-    }
-
-    fn save_tracks(&self, tracks: &BTreeMap<String, Track>) -> std::io::Result<()> {
-        // One track per line, sorted by id.
-        let mut b = String::from("{\n");
-        let n = tracks.len();
-        for (i, (id, t)) in tracks.iter().enumerate() {
-            b.push_str(&serde_json::to_string(id)?);
-            b.push_str(": ");
-            b.push_str(&serde_json::to_string(t)?);
-            if i + 1 < n {
-                b.push(',');
-            }
-            b.push('\n');
-        }
-        b.push_str("}\n");
-        crate::util::write_atomic(&self.dir.join(TRACKS_FILE), b.as_bytes())
+        let track = (&e.path, &ext, &e.title, &e.artist, e.duration_ms);
+        let id = self.db.transaction(|tx| {
+            upsert_played(tx, &sum, track)?;
+            insert_play(tx, &line)
+        })?;
+        let play = self
+            .db
+            .with(|c| c.query_row(&format!("{PLAYS} WHERE p.id = ?1"), [id], play_of_row))?;
+        Ok(Some(resolve(play)))
     }
 
     /// Identifies a file by its content: the first 64 bits of its SHA-256, in
     /// hex. A file that cannot be read (deleted, say) is identified by its
     /// path instead, marked with a leading "~".
     fn checksum(&self, path: &str) -> String {
+        let cache = || self.sums.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(md) = std::fs::metadata(path) {
             let (size, mod_time) = (md.len(), md.modified().unwrap_or(SystemTime::UNIX_EPOCH));
-            if let Some(c) = self.g().sums.get(path) {
+            if let Some(c) = cache().get(path) {
                 if c.size == size && c.mod_time == mod_time {
                     return c.id.clone();
                 }
             }
             if let Ok(id) = trackid::file(Path::new(path)) {
-                self.g().sums.insert(
+                cache().insert(
                     path.to_string(),
                     FileSum {
                         size,
@@ -244,111 +164,90 @@ impl Store {
         format!("~{}", &hex[..15])
     }
 
+    /// Stops recording: later plays are refused.
     pub fn close(&self) {
-        self.g().plays = None;
+        self.closed.store(true, Ordering::Relaxed);
     }
 
-    /// Calls `f` for every play, oldest first. Damaged lines (from a crash
-    /// mid-write) are skipped and counted in the result. `f` can stop the read
-    /// by returning false.
-    pub fn read(&self, mut f: impl FnMut(Play) -> bool) -> std::io::Result<usize> {
-        let file = match File::open(self.dir.join(PLAYS_FILE)) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(e) => return Err(e),
-        };
-        let mut bad = 0;
-        for line in BufReader::new(file).split(b'\n') {
-            let line = line?;
-            if line.is_empty() {
-                continue;
-            }
-            let l: Line = match serde_json::from_slice(&line) {
-                Ok(l) if !is_blank(&l) => l,
-                _ => {
-                    bad += 1;
-                    continue;
+    /// Calls `f` for every play, oldest first. `f` can stop the read by
+    /// returning false.
+    pub fn read(&self, mut f: impl FnMut(Play) -> bool) -> Result<(), String> {
+        self.db.with(|c| {
+            let mut st = c.prepare(&format!("{PLAYS} ORDER BY p.id"))?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                if !f(resolve(play_of_row(r)?)) {
+                    break;
                 }
-            };
-            let p = resolve(&self.g().tracks, &l);
-            if !f(p) {
-                break;
             }
-        }
-        Ok(bad)
+            Ok(())
+        })
     }
 }
 
-fn is_blank(l: &Line) -> bool {
-    l.id.is_empty()
+/// A play as it is stored.
+struct Line<'a> {
+    at: i64,
+    sum: &'a str,
+    heard: i64,
+    pos: i64,
+    reason: &'a str,
+    err: &'a str,
 }
 
-fn l_clone(l: &Line) -> Line {
-    Line {
-        at: l.at,
-        id: l.id.clone(),
-        heard: l.heard,
-        pos: l.pos,
-        end: l.end.clone(),
-        err: l.err.clone(),
-    }
+/// A play and the track it is of, as the database has them.
+const PLAYS: &str = "SELECT p.at, p.sum, p.heard, p.pos, p.reason, p.err,
+                            t.path, t.ext, t.title, t.artist, t.length_ms
+                     FROM play p LEFT JOIN played t ON t.sum = p.sum";
+
+fn play_of_row(r: &rusqlite::Row) -> rusqlite::Result<Play> {
+    Ok(Play {
+        start: r.get(0)?,
+        id: r.get(1)?,
+        listened_ms: r.get(2)?,
+        position_ms: r.get(3)?,
+        reason: r.get(4)?,
+        error: r.get(5)?,
+        path: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+        ext: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+        title: r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+        artist: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+        length_ms: r.get::<_, Option<i64>>(10)?.unwrap_or(0),
+    })
 }
 
-/// Merges what a play learned about a track; returns whether tracks.json
-/// needs saving.
-fn update(tracks: &mut BTreeMap<String, Track>, id: &str, n: Track) -> bool {
-    match tracks.get_mut(id) {
-        None => {
-            tracks.insert(id.into(), n);
-            true
-        }
-        Some(t) => {
-            let old = t.clone();
-            t.path = n.path;
-            if !n.ext.is_empty() {
-                t.ext = n.ext;
-            }
-            if !n.title.is_empty() {
-                t.title = n.title;
-            }
-            if !n.artist.is_empty() {
-                t.artist = n.artist;
-            }
-            if n.length_ms > 0 {
-                t.length_ms = n.length_ms;
-            }
-            *t != old
-        }
-    }
+/// Adds a track, or merges what a play learned of it: the path is always the
+/// latest, the rest only when the play knew it.
+fn upsert_played(
+    c: &rusqlite::Connection,
+    sum: &str,
+    (path, ext, title, artist, length_ms): (&String, &String, &String, &String, i64),
+) -> rusqlite::Result<()> {
+    c.prepare_cached(
+        "INSERT INTO played(sum, path, ext, title, artist, length_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(sum) DO UPDATE SET
+            path = excluded.path,
+            ext = iif(excluded.ext != '', excluded.ext, ext),
+            title = iif(excluded.title != '', excluded.title, title),
+            artist = iif(excluded.artist != '', excluded.artist, artist),
+            length_ms = iif(excluded.length_ms > 0, excluded.length_ms, length_ms)",
+    )?
+    .execute((sum, path, ext, title, artist, length_ms))
+    .map(|_| ())
 }
 
-fn append(f: &mut File, mut l: Line) -> std::io::Result<()> {
-    if l.end == FINISHED {
-        l.end.clear();
-        l.pos = 0;
-    }
-    let mut data = serde_json::to_vec(&l)?;
-    data.push(b'\n');
-    f.write_all(&data)
+fn insert_play(c: &rusqlite::Connection, l: &Line) -> rusqlite::Result<i64> {
+    c.prepare_cached(
+        "INSERT INTO play(at, sum, heard, pos, reason, err) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?
+    .execute((l.at, l.sum, l.heard, l.pos, l.reason, l.err))?;
+    Ok(c.last_insert_rowid())
 }
 
-fn resolve(tracks: &BTreeMap<String, Track>, l: &Line) -> Play {
-    let mut p = Play {
-        start: l.at,
-        id: l.id.clone(),
-        listened_ms: l.heard,
-        position_ms: l.pos,
-        reason: l.end.clone(),
-        error: l.err.clone(),
-        ..Default::default()
-    };
-    if let Some(t) = tracks.get(&l.id) {
-        p.path = t.path.clone();
-        p.title = t.title.clone();
-        p.artist = t.artist.clone();
-        p.ext = t.ext.clone();
-        p.length_ms = t.length_ms;
-    }
+/// A play of the database as the rest of the app sees it: one that has no
+/// reason finished.
+fn resolve(mut p: Play) -> Play {
     if p.reason.is_empty() {
         p.reason = FINISHED.into();
         if p.position_ms == 0 {
@@ -362,9 +261,10 @@ fn resolve(tracks: &BTreeMap<String, Track>, l: &Line) -> Play {
 mod tests {
     use super::*;
 
-    fn dir(name: &str) -> PathBuf {
+    fn dir(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("mozvox-hist-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&d).ok();
+        std::fs::create_dir_all(&d).unwrap();
         d
     }
 
@@ -387,9 +287,8 @@ mod tests {
     fn records_and_reads_plays_by_content() {
         let d = dir("a");
         let song = d.join("s.xm");
-        std::fs::create_dir_all(&d).unwrap();
         std::fs::write(&song, b"some song bytes").unwrap();
-        let s = Store::open(&d).unwrap();
+        let s = Store::open(Db::memory()).unwrap();
         assert!(s.is_empty());
         let p = s
             .record(&ended(song.to_str().unwrap(), FINISHED, 100_000))
@@ -403,13 +302,11 @@ mod tests {
             .unwrap();
         assert!(!s.is_empty());
         let mut plays = vec![];
-        let bad = s
-            .read(|p| {
-                plays.push(p);
-                true
-            })
-            .unwrap();
-        assert_eq!(bad, 0);
+        s.read(|p| {
+            plays.push(p);
+            true
+        })
+        .unwrap();
         assert_eq!(plays.len(), 2);
         assert_eq!(plays[0].id, plays[1].id);
         assert_eq!(plays[1].reason, SKIPPED);
@@ -419,35 +316,20 @@ mod tests {
 
     #[test]
     fn closing_on_an_unheard_track_is_not_a_play() {
-        let d = dir("b");
-        let s = Store::open(&d).unwrap();
+        let s = Store::open(Db::memory()).unwrap();
         assert!(s.record(&ended("/nope.xm", CLOSED, 0)).unwrap().is_none());
         assert!(s.is_empty());
-        std::fs::remove_dir_all(d).ok();
+        s.close();
+        assert!(s.record(&ended("/nope.xm", STOPPED, 5)).is_err());
     }
 
     #[test]
-    fn missing_files_are_identified_by_path_and_damaged_lines_skipped() {
-        let d = dir("c");
-        let s = Store::open(&d).unwrap();
+    fn missing_files_are_identified_by_path() {
+        let s = Store::open(Db::memory()).unwrap();
         let p = s
             .record(&ended("/gone/x.xm", STOPPED, 1000))
             .unwrap()
             .unwrap();
         assert!(p.id.starts_with('~'));
-        let mut f = OpenOptions::new()
-            .append(true)
-            .open(d.join(PLAYS_FILE))
-            .unwrap();
-        f.write_all(b"{\"at\":1,\"id\":\"zz\",\"he").unwrap();
-        let mut n = 0;
-        let bad = s
-            .read(|_| {
-                n += 1;
-                true
-            })
-            .unwrap();
-        assert_eq!((n, bad), (1, 1));
-        std::fs::remove_dir_all(d).ok();
     }
 }

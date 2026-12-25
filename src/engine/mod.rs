@@ -127,6 +127,10 @@ struct State {
     /// The file being opened, with what to do when it is.
     load_path: Option<String>,
     load_play: bool,
+    /// Songs in a row that failed to open and were passed over; a round of them stops the skipping.
+    fail_run: usize,
+    /// The next `load` is a skip over a failed song, not the user's.
+    skipping: bool,
     pending_seek: Option<Duration>,
     gapless: bool,
     /// Previous restarts a track that has played for a while, before going back.
@@ -216,6 +220,8 @@ impl Engine {
                 load_tok: 0,
                 load_path: None,
                 load_play: false,
+                fail_run: 0,
+                skipping: false,
                 pending_seek: None,
                 gapless: true,
                 previous_restarts: false,
@@ -708,6 +714,10 @@ impl Engine {
     /// opened on its own thread, because opening can take seconds (some
     /// formats are scanned for their length) and the interface must not wait.
     fn load(&self, g: &mut State, i: usize, play: bool) {
+        if !g.skipping {
+            g.fail_run = 0;
+        }
+        g.skipping = false;
         let path = g.q.item(i).clone();
         g.cur = Some(i);
         g.load_tok += 1;
@@ -740,8 +750,21 @@ impl Engine {
             }
             g.load_path = None;
             match res {
-                Err(err) => e.fail(&mut g, i, &path, err),
+                Err(err) => {
+                    e.fail(&mut g, i, &path, err);
+                    // A song that cannot be played is passed over: on to the next one, until a
+                    // whole round of the queue has failed.
+                    if g.fail_run < g.q.len() {
+                        g.fail_run += 1;
+                        let play = g.load_play;
+                        if let Some(n) = g.q.next(false) {
+                            g.skipping = true;
+                            e.load(&mut g, n, play);
+                        }
+                    }
+                }
                 Ok(l) => {
+                    g.fail_run = 0;
                     let play = g.load_play;
                     let seek = g.pending_seek.take();
                     e.install(&mut g, l, play);
@@ -1130,6 +1153,61 @@ mod playback_tests {
         e.set_queue(vec!["/nonexistent/x.xm".into(), a], Some(0), true);
         wait("the error", || !errors.lock().unwrap().is_empty());
         assert_eq!(errors.lock().unwrap()[0], "/nonexistent/x.xm");
+        e.close();
+    }
+
+    /// A second of silence as a WAV file.
+    fn silent_wav(name: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("mozvox-eng-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let (rate, n) = (8000u32, 8000u32);
+        let mut b = Vec::new();
+        b.extend(b"RIFF");
+        b.extend((36 + n).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes()); // PCM
+        b.extend(1u16.to_le_bytes()); // mono
+        b.extend(rate.to_le_bytes());
+        b.extend(rate.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(8u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend(n.to_le_bytes());
+        b.extend(std::iter::repeat_n(128u8, n as usize));
+        std::fs::write(&path, b).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn songs_that_cannot_be_played_are_passed_over() {
+        let good = silent_wav("good.wav");
+        let e = Engine::silent(Callbacks {
+            changed: Box::new(|| {}),
+            ended: Box::new(|_| {}),
+            error: Box::new(|_, _| {}),
+        });
+        e.set_queue(
+            vec![
+                "/nonexistent/a.xm".into(),
+                "/nonexistent/b.mp3".into(),
+                good.clone(),
+            ],
+            Some(0),
+            true,
+        );
+        wait("the playable song", || {
+            e.index() == Some(2) && e.current().is_some_and(|c| c.path == good)
+        });
+        // A queue of nothing playable stops after one round instead of looping.
+        e.set_queue(
+            vec!["/nonexistent/a.xm".into(), "/nonexistent/b.xm".into()],
+            Some(0),
+            true,
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(e.current().is_none());
         e.close();
     }
 }

@@ -59,6 +59,36 @@ pub fn length_text(d: Duration) -> String {
     if d.is_zero() { "–".into() } else { clock(d) }
 }
 
+/// A count for a narrow place: 999, 1k, 1.2k, 17.1k, 123k, 1.5M.
+pub fn short_count(n: usize) -> String {
+    fn scaled(n: usize, unit: usize, suffix: &str) -> String {
+        let tenths = n * 10 / unit;
+        if tenths >= 1000 || tenths % 10 == 0 {
+            format!("{}{suffix}", tenths / 10)
+        } else {
+            format!("{}.{}{suffix}", tenths / 10, tenths % 10)
+        }
+    }
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=999_999 => scaled(n, 1_000, "k"),
+        _ => scaled(n, 1_000_000, "M"),
+    }
+}
+
+/// A number with thousands separated: 17,134.
+pub fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 { one.into() } else { many.into() }
 }
@@ -264,4 +294,32 @@ pub fn month_name(m: u32) -> &'static str {
     [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ][(m as usize - 1) % 12]
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    #[test]
+    fn short_counts() {
+        let c = short_count;
+        assert_eq!(
+            [
+                0, 999, 1000, 1234, 1999, 17134, 99_999, 100_000, 123_456, 1_500_000
+            ]
+            .map(c),
+            [
+                "0", "999", "1k", "1.2k", "1.9k", "17.1k", "99.9k", "100k", "123k", "1.5M"
+            ]
+        );
+    }
+
+    #[test]
+    fn grouped_numbers() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1000), "1,000");
+        assert_eq!(grouped(17134), "17,134");
+        assert_eq!(grouped(1_234_567), "1,234,567");
+    }
 }

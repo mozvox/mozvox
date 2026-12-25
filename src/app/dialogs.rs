@@ -171,6 +171,46 @@ impl Shell {
         d.set_open(true);
     }
 
+    /// Asks before wiping everything; `last` is the second, final question.
+    pub fn ask_clear_data(self: &Rc<Self>, last: bool) {
+        let Some(ui) = self.ui() else { return };
+        let c = ui.global::<ConfirmDlg>();
+        if last {
+            self.st.borrow_mut().confirm = Some(Confirm::ClearDataLast);
+            c.set_title("Really clear all mozvox data?".into());
+            c.set_message(
+                "Last chance: the library, playlists, favorites, history, statistics, queue and settings are deleted for good, and mozvox closes. Your music files are not touched."
+                    .into(),
+            );
+            c.set_ok_text("Delete everything".into());
+        } else {
+            self.st.borrow_mut().confirm = Some(Confirm::ClearData);
+            c.set_title("Clear all mozvox data?".into());
+            c.set_message(
+                "This removes the library index, playlists, favorites, history, statistics, queue and settings. Your music files stay on your disk."
+                    .into(),
+            );
+            c.set_ok_text("Continue…".into());
+        }
+        c.set_open(true);
+    }
+
+    /// Deletes the app's data and leaves at once, so that nothing is saved back.
+    fn clear_data(self: &Rc<Self>) {
+        self.m.db.close(); // Windows does not delete open files
+        match crate::dirs::wipe() {
+            Ok(()) => {
+                #[cfg(unix)]
+                unsafe {
+                    libc::_exit(0)
+                }
+                #[cfg(not(unix))]
+                std::process::exit(0)
+            }
+            Err(e) => self.toast(&format!("Could not clear the data: {e}")),
+        }
+    }
+
     pub fn open_settings(self: &Rc<Self>) {
         let Some(ui) = self.ui() else { return };
         ui.global::<SoundDlg>().set_open(false);
@@ -196,6 +236,7 @@ impl Shell {
         d.set_notifications(s.ui.notifications);
         d.set_tray(s.ui.tray);
         d.set_desktop_entry(s.ui.desktop_entry);
+        d.set_remember_searches(s.ui.remember_searches);
         d.set_soundfont(s.core.soundfont.into());
         d.set_psf_bios(s.core.psf_bios.into());
         d.set_rhythm_rom(s.core.rhythm_rom.into());
@@ -235,6 +276,17 @@ impl Shell {
         )));
         d.set_tab(0);
         d.set_open(true);
+    }
+
+    /// Allows the volume bar to go up to 200% (or not).
+    fn set_boost(self: &Rc<Self>, ui: &MainWindow, on: bool) {
+        ui.global::<SoundDlg>().set_boost(on);
+        self.m.set.update(|s| s.volume_boost = on);
+        let a = ui.global::<App>();
+        a.set_volume_max(if on { 2.0 } else { 1.0 });
+        if !on && a.get_volume() > 1.0 {
+            self.set_volume(1.0);
+        }
     }
 
     /// Reads the sound dialog's controls into effects, applies and saves them.
@@ -469,20 +521,21 @@ impl Shell {
         let Some(edit) = self.st.borrow_mut().edit_smart.take() else {
             return;
         };
+        let before = edit.existing.clone();
         let mut pl = match edit.existing {
             Some(p) => p,
-            None => match self.m.lists.create(&title, &[]) {
-                Ok(p) => p,
-                Err(e) => {
-                    self.toast(&e.to_string());
+            None => match self.m.create_playlist(&title, &[]) {
+                Some(p) => p,
+                None => {
+                    self.toast("Could not make the playlist");
                     return;
                 }
             },
         };
         pl.name = title;
         pl.smart = Some(q);
-        if let Err(e) = self.m.lists.save(&mut pl) {
-            self.toast(&e.to_string());
+        if let Err(e) = self.m.save_playlist_edit(before.as_ref(), &mut pl) {
+            self.toast(&e);
             return;
         }
         ui.global::<SmartDlg>().set_open(false);
@@ -675,9 +728,7 @@ impl Shell {
                     self.create_playlist(&name, &tracks);
                 } else {
                     let id = self.st.borrow().rename_id.clone();
-                    if let Ok(mut pl) = self.m.lists.get(&id) {
-                        pl.name = name;
-                        let _ = self.m.lists.save(&mut pl);
+                    if self.m.rename_playlist(&id, &name).is_ok() {
                         self.reload_playlists();
                     }
                 }
@@ -696,9 +747,14 @@ impl Shell {
             }
             "confirm-ok" => {
                 ui.global::<ConfirmDlg>().set_open(false);
-                match self.st.borrow_mut().confirm.take() {
+                // Take it first: the borrow must end before the handlers borrow again.
+                let confirm = self.st.borrow_mut().confirm.take();
+                match confirm {
                     Some(Confirm::DeletePlaylist(id)) => self.remove_playlist(&id),
                     Some(Confirm::RemoveFolder(f)) => self.remove_folder(&f),
+                    Some(Confirm::ClearData) => self.ask_clear_data(true),
+                    Some(Confirm::ClearDataLast) => self.clear_data(),
+                    Some(Confirm::ClearSearches) => self.clear_searches(),
                     None => {}
                 }
             }
@@ -714,6 +770,10 @@ impl Shell {
             }
             "open-sound" => self.open_sound(),
             "add-folder" => self.choose_folder(),
+            "open-help" => self.open_help(),
+            "picker-accept" => self.picker_pick(None),
+            "clear-data" => self.ask_clear_data(false),
+            "clear-searches" => self.ask_clear_searches(),
             "export-choose" => {
                 crate::crash::spawn("folder dialog", move || {
                     if let Some(f) = platform::pick_folder("Convert to", None) {
@@ -753,6 +813,7 @@ impl Shell {
                 d.set_eq(false);
                 d.set_preset(0);
                 d.set_bands(ModelRc::new(VecModel::from(vec![0f32; 10])));
+                self.set_boost(&ui, false);
                 self.apply_sound(&ui);
             }
             a if a.starts_with("browse:") => {
@@ -806,6 +867,13 @@ impl Shell {
                 self.m.set.update(|s| s.ui.lyrics_follow = on);
             }
             "notifications" => self.m.set.update(|s| s.ui.notifications = on),
+            "remember-searches" => {
+                self.m.set.update(|s| s.ui.remember_searches = on);
+                // Not keeping them means not having kept them.
+                if !on {
+                    self.forget_picker_history();
+                }
+            }
             "tray" => {
                 self.m.set.update(|s| s.ui.tray = on);
                 self.set_tray_shown(on);
@@ -830,15 +898,7 @@ impl Shell {
                 d.set_eq(on);
                 self.apply_sound(&ui);
             }
-            "boost" => {
-                d.set_boost(on);
-                self.m.set.update(|s| s.volume_boost = on);
-                let a = ui.global::<App>();
-                a.set_volume_max(if on { 2.0 } else { 1.0 });
-                if !on && a.get_volume() > 1.0 {
-                    self.set_volume(1.0);
-                }
-            }
+            "boost" => self.set_boost(&ui, on),
             "smart-match-any" => {
                 ui.global::<SmartDlg>().set_match_any(on);
                 self.update_smart_summary();
@@ -855,6 +915,8 @@ impl Shell {
         let Some(ui) = self.ui() else { return };
         let d = ui.global::<SoundDlg>();
         match key {
+            "picker-move" => self.picker_move(i),
+            "picker-pick" => self.picker_pick(usize::try_from(i).ok()),
             "theme" => {
                 let (_, values) = theme_values();
                 if let Some(v) = values.get(i as usize) {
@@ -969,6 +1031,7 @@ impl Shell {
     fn dlg_text(self: &Rc<Self>, key: &str, text: &str) {
         let Some(ui) = self.ui() else { return };
         match key {
+            "picker-query" => self.picker_query(text),
             "soundfont" | "psf-bios" | "rhythm-rom" => {
                 let res = match key {
                     "soundfont" => core::set_soundfont(text),

@@ -14,6 +14,7 @@ mod app;
 mod builtin;
 mod core;
 mod crash;
+mod db;
 mod desktop;
 mod dirs;
 mod dsp;

@@ -66,6 +66,8 @@ pub struct Ui {
     pub tray: bool,
     /// No column header above the track lists.
     pub hide_header: bool,
+    /// Keep what was searched for, to offer it again.
+    pub remember_searches: bool,
 }
 
 impl Default for Ui {
@@ -83,6 +85,7 @@ impl Default for Ui {
             lyrics_width: 0.0,
             tray: true,
             hide_header: true,
+            remember_searches: true,
         }
     }
 }

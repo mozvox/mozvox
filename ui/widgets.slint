@@ -55,6 +55,52 @@ export component TipBubble inherits Rectangle {
     }
 }
 
+/// One line of text that, when it is wider than its room, scrolls to its end while the pointer is on it.
+export component Marquee inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 0.875rem;
+    in property <int> font-weight: 400;
+    in property <brush> text-color: Theme.text;
+    in property <brush> fade-to: Theme.surface;
+    callback clicked();
+    callback right-clicked();
+    property <length> over: Math.max(label.preferred-width - root.width, 0px);
+    property <bool> hover: touch.has-hover;
+    clip: true;
+    min-width: 0;
+    horizontal-stretch: 1;
+    height: label.preferred-height;
+    background: transparent;
+
+    label := Text {
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.text-color;
+        wrap: no-wrap;
+        x: root.hover && root.over > 0 ? -root.over : 0;
+        animate x {
+            duration: root.hover ? root.over / 28px * 1s : Math.min(root.over / 140px * 1s, 400ms);
+            easing: root.hover ? linear : ease-out;
+        }
+    }
+    // The text fades where it runs off an edge, also while it scrolls.
+    if root.over > 0 && label.x > -root.over + 0.5px: Rectangle {
+        x: parent.width - 1.125rem;
+        width: 1.125rem;
+        background: @linear-gradient(90deg, transparent 0%, root.fade-to 100%);
+    }
+    if root.over > 0 && label.x < -0.5px: Rectangle {
+        x: 0;
+        width: 1.125rem;
+        background: @linear-gradient(90deg, root.fade-to 0%, transparent 100%);
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 /// A round, flat, icon-only button with a tooltip.
 export component IconButton inherits Rectangle {
     in property <string> icon;
@@ -116,6 +162,7 @@ export component IconButton inherits Rectangle {
 
 /// A text button.
 export component Btn inherits Rectangle {
+    forward-focus: fs;
     horizontal-stretch: 0;
     in property <string> text;
     in property <bool> primary: false;
@@ -161,10 +208,30 @@ export component Btn inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.clicked(); }
     }
+    // Tab reaches it; Space or Enter press it.
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: root.border-radius;
+    }
+
 }
 
 /// An on/off switch with a label.
 export component Switch inherits Rectangle {
+    forward-focus: fs;
     horizontal-stretch: 0;
     in-out property <bool> checked;
     in property <string> text;
@@ -218,10 +285,29 @@ export component Switch inherits Rectangle {
             root.toggled(root.checked);
         }
     }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 0.375rem;
+    }
+
 }
 
 /// A check box with a label.
 export component Check inherits Rectangle {
+    forward-focus: fs;
     horizontal-stretch: 0;
     in-out property <bool> checked;
     in property <string> text;
@@ -266,10 +352,29 @@ export component Check inherits Rectangle {
             root.toggled(root.checked);
         }
     }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 0.375rem;
+    }
+
 }
 
 /// A radio button with a label.
 export component Radio inherits Rectangle {
+    forward-focus: fs;
     horizontal-stretch: 0;
     in property <bool> selected;
     in property <string> text;
@@ -313,6 +418,23 @@ export component Radio inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.picked(); }
     }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) {
+                root.picked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 0.375rem;
+    }
+
 }
 
 /// A single-line text field.
@@ -324,6 +446,9 @@ export component LineEdit inherits Rectangle {
     out property <bool> has-focus: input.has-focus;
     callback accepted(string);
     callback edited(string);
+    // With `arrows` the up and down keys are not the text box's but this one's: -1 or 1.
+    in property <bool> arrows: false;
+    callback arrow(int);
     height: 2rem;
     min-width: 0;
     clip: true;
@@ -340,17 +465,25 @@ export component LineEdit inherits Rectangle {
         padding-left: 0.625rem;
         padding-right: 0.625rem;
 
-        input := TextInput {
-            accessible-role: none;
-            enabled: root.enabled;
-            color: Theme.text;
-            font-size: 0.8125rem;
-            vertical-alignment: center;
-            single-line: true;
-            selection-background-color: Theme.accent.transparentize(0.65);
-            selection-foreground-color: Theme.text;
-            accepted => { root.accepted(self.text); }
-            edited => { root.edited(self.text); }
+        FocusScope {
+            capture-key-pressed(e) => {
+                if (root.arrows && e.text == Key.UpArrow) { root.arrow(-1); return accept; }
+                if (root.arrows && e.text == Key.DownArrow) { root.arrow(1); return accept; }
+                reject
+            }
+
+            input := TextInput {
+                accessible-role: none;
+                enabled: root.enabled;
+                color: Theme.text;
+                font-size: 0.8125rem;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent.transparentize(0.65);
+                selection-foreground-color: Theme.text;
+                accepted => { root.accepted(self.text); }
+                edited => { root.edited(self.text); }
+            }
         }
     }
 
@@ -368,6 +501,7 @@ export component LineEdit inherits Rectangle {
 
 /// A drop-down list.
 export component Select inherits Rectangle {
+    forward-focus: fs;
     in property <[string]> model;
     in-out property <int> current-index: 0;
     in property <string> label;
@@ -459,10 +593,37 @@ export component Select inherits Rectangle {
             }
         }
     }
+    // Up and down change the choice; Space or Enter open the list.
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) {
+                popup.show();
+                return accept;
+            }
+            if (e.text == Key.UpArrow || e.text == Key.DownArrow) {
+                let next = Math.clamp(root.current-index + (e.text == Key.UpArrow ? -1 : 1), 0, root.model.length - 1);
+                if (next != root.current-index) {
+                    root.current-index = next;
+                    root.selected(next);
+                }
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: root.border-radius;
+    }
+
 }
 
 /// Choices side by side: one is chosen.
 export component Segmented inherits Rectangle {
+    forward-focus: fs;
     in property <[string]> model;
     in-out property <int> current-index: 0;
     callback selected(int);
@@ -497,10 +658,34 @@ export component Segmented inherits Rectangle {
             }
         }
     }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow && root.current-index > 0) {
+                root.current-index -= 1;
+                root.selected(root.current-index);
+                return accept;
+            }
+            if (e.text == Key.RightArrow && root.current-index < root.model.length - 1) {
+                root.current-index += 1;
+                root.selected(root.current-index);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: root.border-radius;
+    }
+
 }
 
 /// Page tabs of a dialog.
 export component TabBar inherits Rectangle {
+    forward-focus: fs;
     in property <[string]> model;
     in-out property <int> current-index: 0;
     height: 2.25rem;
@@ -544,10 +729,32 @@ export component TabBar inherits Rectangle {
         background: Theme.border;
         z: -1;
     }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow && root.current-index > 0) {
+                root.current-index -= 1;
+                return accept;
+            }
+            if (e.text == Key.RightArrow && root.current-index < root.model.length - 1) {
+                root.current-index += 1;
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 0.375rem;
+    }
+
 }
 
 /// A horizontal slider: `value` runs from `minimum` to `maximum`.
 export component HSlider inherits Rectangle {
+    forward-focus: fs;
     in-out property <float> value;
     in property <float> minimum: 0;
     in property <float> maximum: 1;
@@ -617,10 +824,32 @@ export component HSlider inherits Rectangle {
             if (self.pressed) { root.set-from(self.mouse-x); }
         }
     }
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                let st = root.step > 0 ? root.step : (root.maximum - root.minimum) / 20;
+                let v = Math.clamp(root.value + (e.text == Key.LeftArrow ? -st : st), root.minimum, root.maximum);
+                root.value = v;
+                root.changed(v);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 0.5rem;
+    }
+
 }
 
 /// A vertical fader for the equalizer: -12 to 12 dB.
 export component VFader inherits Rectangle {
+    forward-focus: fs;
     in-out property <float> value;
     in property <float> minimum: -12;
     in property <float> maximum: 12;
@@ -642,7 +871,7 @@ export component VFader inherits Rectangle {
     function set-from(y: length) {
         let f = 1 - Math.clamp((y - pad) / Math.max(root.height - 2 * pad, 1px), 0, 1);
         let v = Math.round((root.minimum + f * (root.maximum - root.minimum)) * 2) / 2;
-        root.value = v;
+        // The owner puts the value back (so that it can also set it by itself).
         root.changed(v);
     }
 
@@ -699,6 +928,23 @@ export component VFader inherits Rectangle {
             accept
         }
     }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow || e.text == Key.DownArrow) {
+                root.changed(Math.clamp(root.value + (e.text == Key.UpArrow ? 0.5 : -0.5), root.minimum, root.maximum));
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 0.375rem;
+    }
+
 }
 
 /// A turning ring: something is being worked on.
@@ -727,14 +973,39 @@ export component Modal inherits Rectangle {
     in property <length> panel-max: 30rem;
     in property <length> pad: 1.25rem;
     in property <string> label;
+    // False for a dialog that puts the cursor in a text box of its own.
+    in property <bool> grab-focus: true;
     callback dismissed();
+    // Left or right (-1, 1) that nothing inside took: a dialog of buttons moves its focus.
+    callback arrow(int);
     background: Theme.scrim;
     accessible-role: none;
 
+    // The dialog has the keyboard when it opens, so that Escape reaches it wherever the mouse was.
+    init => {
+        if (root.grab-focus) { scope.focus(); }
+    }
+
+    // Focus trap: Tab goes round inside the dialog. A stop just before and one just after it
+    // hand the keyboard back to it, so that Tab and Shift+Tab never reach what is behind.
     FocusScope {
+        width: 0;
+        height: 0;
+        focus-on-click: false;
+        changed has-focus => {
+            if (self.has-focus) { scope.focus(); }
+        }
+    }
+
+    // Escape dismisses, from wherever the focus is inside the dialog.
+    scope := FocusScope {
         key-pressed(e) => {
             if (e.text == Key.Escape) {
                 root.dismissed();
+                return accept;
+            }
+            if (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                root.arrow(e.text == Key.LeftArrow ? -1 : 1);
                 return accept;
             }
             reject
@@ -743,27 +1014,36 @@ export component Modal inherits Rectangle {
         TouchArea {
             clicked => { root.dismissed(); }
         }
+
+        panel := Rectangle {
+            width: min(root.width * 0.94, root.panel-max);
+            height: min(layout.preferred-height, root.height - 2rem);
+            background: Theme.background;
+            border-radius: 0.625rem;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #00000066;
+            drop-shadow-offset-y: 6px;
+            accessible-role: groupbox;
+            accessible-label: root.label;
+
+            TouchArea { }
+
+            layout := VerticalLayout {
+                padding: root.pad;
+                spacing: 0.75rem;
+                @children
+            }
+        }
     }
 
-    panel := Rectangle {
-        width: min(root.width * 0.94, root.panel-max);
-        height: min(layout.preferred-height, root.height - 2rem);
-        background: Theme.background;
-        border-radius: 0.625rem;
-        border-width: 1px;
-        border-color: Theme.border;
-        drop-shadow-blur: 28px;
-        drop-shadow-color: #00000066;
-        drop-shadow-offset-y: 6px;
-        accessible-role: groupbox;
-        accessible-label: root.label;
-
-        TouchArea { }
-
-        layout := VerticalLayout {
-            padding: root.pad;
-            spacing: 0.75rem;
-            @children
+    FocusScope {
+        width: 0;
+        height: 0;
+        focus-on-click: false;
+        changed has-focus => {
+            if (self.has-focus) { scope.focus(); }
         }
     }
 }

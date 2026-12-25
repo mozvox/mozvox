@@ -66,6 +66,10 @@ pub struct Now {
 pub enum Confirm {
     DeletePlaylist(String),
     RemoveFolder(String),
+    /// Clearing all data takes two confirmations: the first, then the last.
+    ClearData,
+    ClearDataLast,
+    ClearSearches,
 }
 
 pub struct St {
@@ -104,6 +108,24 @@ pub struct St {
     pub window_geometry_saved: Option<Instant>,
     /// The last press on a row had Ctrl or Shift held.
     pub press_mods: bool,
+    /// The list the picker (Ctrl+P, Ctrl+Shift+P) is showing.
+    pub picker: Option<super::commands::Picker>,
+    /// The views visited, the latest first.
+    pub recent: Vec<String>,
+    /// The commands run from the palette, the latest first.
+    pub recent_commands: Vec<String>,
+    /// Songs copied where the system clipboard cannot hold files.
+    pub clip: Vec<String>,
+}
+
+impl St {
+    /// What the picker of `mode` ranks first among equals.
+    pub fn recent_ids(&self, mode: super::commands::Mode) -> Vec<String> {
+        match mode {
+            super::commands::Mode::Views => self.recent.clone(),
+            super::commands::Mode::Commands => self.recent_commands.clone(),
+        }
+    }
 }
 
 pub struct Shell {
@@ -170,6 +192,14 @@ impl Shell {
             last_pos_text: String::new(),
             window_geometry_saved: None,
             press_mods: false,
+            picker: None,
+            recent: vec![],
+            recent_commands: if s.ui.remember_searches {
+                Shell::saved_commands(&m.db)
+            } else {
+                vec![]
+            },
+            clip: vec![],
         };
         Rc::new(Shell {
             m,
@@ -300,6 +330,7 @@ impl Shell {
             },
             fav: r.fav,
             lyrics: r.lyrics,
+            err: !r.err.is_empty(),
             selected: sel,
             has_cover: cover.is_some(),
             cover: cover.cloned().unwrap_or_default(),
@@ -324,8 +355,11 @@ impl Shell {
         }
         let m = self.m.clone();
         crate::crash::spawn("list", move || {
-            let mut rows = m.rows(&view, &probed());
-            rows = model::filter(rows, &query);
+            let mut rows = if query.trim().is_empty() {
+                m.rows(&view, &probed())
+            } else {
+                m.search_rows(&view, &query, &probed())
+            };
             if query.is_empty() {
                 rows = model::sort(rows, &sort_key, sort_desc);
             }
@@ -428,6 +462,10 @@ impl Shell {
 
     // ---- selection ----
 
+    pub fn set_selection_public(&self, sel: HashSet<String>, anchor: Option<usize>) {
+        self.set_selection(sel, anchor);
+    }
+
     fn set_selection(&self, sel: HashSet<String>, anchor: Option<usize>) {
         let (changed, _) = {
             let mut st = self.st.borrow_mut();
@@ -452,6 +490,7 @@ impl Shell {
     }
 
     pub fn press_row(&self, i: usize, ctrl: bool, shift: bool) {
+        self.focus_keys();
         let (key, mut sel, anchor, keys) = {
             let st = self.st.borrow();
             let Some(r) = st.rows.get(i) else { return };
@@ -495,25 +534,62 @@ impl Shell {
 
     /// Moves the selection by one row (extending it with Shift).
     pub fn select_move(self: &Rc<Self>, dir: i32, extend: bool) {
+        let cur = self.selection_cursor();
         let n = self.st.borrow().rows.len();
-        if n == 0 {
-            return;
-        }
-        let cur = {
-            let st = self.st.borrow();
-            st.anchor
-                .or_else(|| st.rows.iter().position(|r| st.selected.contains(&r.key)))
-        };
         let next = match cur {
             None => 0,
             Some(c) => (c as i32 + dir).clamp(0, n as i32 - 1) as usize,
         };
+        self.select_to(cur, next, extend, dir);
+    }
+
+    /// Home, End, Page Up and Page Down: `kind` is 0, 1, 2 or 3 (see `Logic.select-jump`).
+    pub fn select_jump(self: &Rc<Self>, kind: i32, extend: bool) {
+        let cur = self.selection_cursor();
+        let n = self.st.borrow().rows.len();
+        if n == 0 {
+            return;
+        }
+        let page = self
+            .ui()
+            .map(|ui| ui.global::<App>().get_page_rows().max(1) as usize)
+            .unwrap_or(10);
+        let here = cur.unwrap_or(0);
+        let (next, dir) = match kind {
+            0 => (0, -1),
+            1 => (n - 1, 1),
+            2 => (here.saturating_sub(page), -1),
+            _ => ((here + page).min(n - 1), 1),
+        };
+        self.select_to(cur, next, extend, dir);
+    }
+
+    /// Where the selection is: the row the last move or click ended on.
+    fn selection_cursor(&self) -> Option<usize> {
+        let st = self.st.borrow();
+        st.anchor
+            .or_else(|| st.rows.iter().position(|r| st.selected.contains(&r.key)))
+    }
+
+    /// Selects row `next` (the range from `cur` with `extend`) and scrolls to it. Where the key
+    /// could go no further, the edge glows instead.
+    fn select_to(self: &Rc<Self>, cur: Option<usize>, next: usize, extend: bool, dir: i32) {
+        if self.st.borrow().rows.is_empty() {
+            return;
+        }
+        // At the end the key could not pass the edge glows; moving off it puts the glow out.
+        if let Some(ui) = self.ui() {
+            let a = ui.global::<App>();
+            a.set_edge(if cur == Some(next) { dir.signum() } else { 0 });
+            a.set_edge_tick(a.get_edge_tick() + 1);
+        }
         if extend {
             self.press_row(next, false, true);
             self.st.borrow_mut().anchor = cur.or(Some(next));
         } else {
             self.press_row(next, false, false);
         }
+        self.scroll_to_row(next);
     }
 
     /// The rows an action on row `i` applies to: the chosen ones when `i` is
@@ -544,6 +620,23 @@ impl Shell {
 
     // ---- views ----
 
+    /// Gives the keyboard back to the shortcuts, from the search box or a closed dialog.
+    /// Scrolls the list so that row `i` is in sight.
+    pub fn scroll_to_row(&self, i: usize) {
+        if let Some(ui) = self.ui() {
+            let a = ui.global::<App>();
+            a.set_reveal_row(i as i32);
+            a.set_reveal_tick(a.get_reveal_tick() + 1);
+        }
+    }
+
+    pub fn focus_keys(&self) {
+        if let Some(ui) = self.ui() {
+            let a = ui.global::<App>();
+            a.set_keys_focus_tick(a.get_keys_focus_tick() + 1);
+        }
+    }
+
     pub fn set_view(self: &Rc<Self>, view: &str) {
         {
             let mut st = self.st.borrow_mut();
@@ -553,6 +646,9 @@ impl Shell {
             st.view = view.into();
             st.selected.clear();
             st.anchor = None;
+            st.recent.retain(|v| v != view);
+            st.recent.insert(0, view.into());
+            st.recent.truncate(20);
         }
         self.apply_view_state();
         if view == VIEW_HOME {
@@ -598,6 +694,7 @@ impl Shell {
                 .unwrap_or_default();
         }
         a.set_page(page);
+        let list_name = title.clone();
         a.set_view_title(title.into());
         a.set_view_desc(desc.into());
         let smart = view
@@ -611,15 +708,15 @@ impl Shell {
         a.set_removable(view == VIEW_QUEUE || (is_pl && !smart));
         let plain = st.query.is_empty() && (st.sort_key.is_empty() || view == VIEW_QUEUE);
         a.set_reorderable((view == VIEW_QUEUE || (is_pl && !smart)) && plain);
+        a.set_accepts_files(is_pl && !smart);
         a.set_search_placeholder(
             match view {
-                VIEW_QUEUE => "Search the queue",
-                VIEW_FAVORITES => "Search favorites",
-                VIEW_HOME => "Search playlists",
-                v if v.starts_with(PL_PREFIX) || v.starts_with(PRESET_PREFIX) => {
-                    "Search the playlist"
-                }
-                _ => "Search the library",
+                VIEW_QUEUE => "Search the queue".to_string(),
+                VIEW_FAVORITES => "Search favorites".into(),
+                VIEW_HOME => "Search playlists".into(),
+                v if v.starts_with(PL_PREFIX) => format!("Search in “{list_name}” playlist"),
+                v if v.starts_with(PRESET_PREFIX) => format!("Search in “{list_name}”"),
+                _ => "Search the library".into(),
             }
             .into(),
         );
@@ -662,6 +759,17 @@ impl Shell {
                         name: p.name.as_str().into(),
                         menu_name: menu_name(&p.name).into(),
                         initial: initial(&p.name).into(),
+                        initial_font: initial_font(&p.name).into(),
+                        songs: if p.smart.is_some() {
+                            "Smart playlist: its rules choose the songs".to_string()
+                        } else {
+                            format!(
+                                "{} {}",
+                                util::grouped(p.tracks.len()),
+                                if p.tracks.len() == 1 { "song" } else { "songs" }
+                            )
+                        }
+                        .into(),
                         smart: p.smart.is_some(),
                         has_thumb: thumb.is_some(),
                         thumb: thumb.unwrap_or_default(),
@@ -1102,6 +1210,7 @@ impl Shell {
             Some(i) => {
                 let key = self.st.borrow().rows[i].key.clone();
                 self.set_selection(HashSet::from([key]), Some(i));
+                self.scroll_to_row(i);
                 true
             }
             None => false,
@@ -1176,12 +1285,20 @@ impl Shell {
         }
     }
 
+    /// The sidebar's counts, short ("1.2k") with the whole number for the tooltip.
+    pub fn show_counts(&self, a: &App) {
+        let (lib, queue) = (self.m.lib.count_in_folders(), self.m.eng.queue_len());
+        a.set_library_count(util::short_count(lib).into());
+        a.set_library_count_tip(format!("{} songs in the library", util::grouped(lib)).into());
+        a.set_queue_count(util::short_count(queue).into());
+        a.set_queue_count_tip(format!("{} songs in the queue", util::grouped(queue)).into());
+    }
+
     /// Something the lists show has changed.
     pub fn on_data_changed(self: &Rc<Self>) {
         let Some(ui) = self.ui() else { return };
         let a = ui.global::<App>();
-        a.set_library_count(self.m.lib.count_in_folders().to_string().into());
-        a.set_queue_count(self.m.eng.queue_len().to_string().into());
+        self.show_counts(&a);
         let view = self.st.borrow().view.clone();
         match view.as_str() {
             VIEW_HOME => self.refresh_home_ui(),
@@ -1223,6 +1340,15 @@ pub fn initial(name: &str) -> String {
         .unwrap_or_else(|| "?".into())
 }
 
+/// The font to draw the initial of `name` with: the bundled Vazirmatn for Persian and Arabic
+/// letters, whose place on the line differs from font to font; "" for the rest.
+pub fn initial_font(name: &str) -> &'static str {
+    let arabic = name.trim().chars().next().is_some_and(|c| {
+        matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
+    });
+    if arabic { "Vazirmatn" } else { "" }
+}
+
 /// The lyrics as the window's lines.
 pub fn lyric_lines(l: &Lyrics) -> Vec<LyricLine> {
     l.lines
@@ -1252,6 +1378,9 @@ mod tests {
         assert_eq!(initial("  mix"), "M");
         assert_eq!(initial("élan"), "É");
         assert_eq!(initial(""), "?");
+        assert_eq!(initial_font("پروژه"), "Vazirmatn");
+        assert_eq!(initial_font("Mix"), "");
+        assert_eq!(initial_font(""), "");
     }
 }
 

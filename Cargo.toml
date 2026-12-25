@@ -11,7 +11,7 @@ build = "build.rs"
 # Slint is pinned to a commit of its master branch: the releases up to 1.19.1 never pass files dropped
 # from the system to a DropArea, the winit backend of master does. Go back to a plain version once
 # a release (1.20) has it; tests/windows/drop.ps1 (workflow dnd) checks the drops on Windows.
-slint = { git = "https://github.com/slint-ui/slint", rev = "7f3fff2663269aa921110caf3276fd1448596ab9", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "compat-1-2", "accessibility", "system-tray"] }
+slint = { git = "https://github.com/slint-ui/slint", rev = "7f3fff2663269aa921110caf3276fd1448596ab9", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "compat-1-2", "accessibility", "system-tray", "unstable-winit-031"] }
 libloading = "0.9"
 symphonia = { version = "0.6.1", features = ["all"] }
 cpal = "0.18"
@@ -23,6 +23,7 @@ sha2 = "0.10"
 rand = "0.9"
 encoding_rs = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 # The desktop of Linux: media keys and widgets (MPRIS), notifications.
 [target.'cfg(unix)'.dependencies]
@@ -66,3 +67,10 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# For trying a change in a release-like build without the full LTO wait: `make fast`.
+[profile.fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+incremental = true

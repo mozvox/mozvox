@@ -1,9 +1,11 @@
-//! Named track lists, one JSON file each, and M3U/M3U8 reading and writing.
+//! Named track lists, kept in the database, and M3U/M3U8 reading and writing.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::Db;
 use crate::smart;
 use crate::util::rfc3339;
 
@@ -87,76 +89,79 @@ impl From<std::io::Error> for Error {
     }
 }
 
-/// Keeps playlists as `<id>.json` files in a directory.
-pub struct Store {
-    dir: PathBuf,
+impl From<String> for Error {
+    fn from(e: String) -> Self {
+        Error::Io(e)
+    }
 }
 
-const ORDER_FILE: &str = "order";
+/// Keeps playlists in the `playlist` and `playlist_track` tables.
+pub struct Store {
+    db: Arc<Db>,
+}
+
+const COLUMNS: &str = "id, name, created, updated, folder, smart";
+
+fn playlist_of_row(r: &rusqlite::Row) -> rusqlite::Result<Playlist> {
+    let smart: Option<String> = r.get(5)?;
+    Ok(Playlist {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        created: r.get(2)?,
+        updated: r.get(3)?,
+        folder: r.get(4)?,
+        smart: smart.and_then(|j| serde_json::from_str(&j).ok()),
+        tracks: Vec::new(),
+    })
+}
 
 impl Store {
-    /// Opens (creating) the playlist directory.
-    pub fn new(dir: &Path) -> std::io::Result<Store> {
-        std::fs::create_dir_all(dir)?;
-        Ok(Store {
-            dir: dir.to_path_buf(),
-        })
-    }
-
-    fn file(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}.json"))
+    pub fn new(db: Arc<Db>) -> Store {
+        Store { db }
     }
 
     /// All playlists: in the order `set_order` stored, then the others by
-    /// name. Unreadable files are skipped.
+    /// name.
     pub fn list(&self) -> Vec<Playlist> {
-        let mut out = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(&self.dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().is_some_and(|x| x == "json") {
-                    if let Some(id) = p.file_stem().and_then(|s| s.to_str()) {
-                        if let Ok(pl) = self.get(id) {
-                            out.push(pl);
-                        }
+        self.db
+            .with(|c| {
+                let mut lists: Vec<Playlist> = c
+                    .prepare(&format!(
+                        "SELECT {COLUMNS} FROM playlist
+                         ORDER BY position IS NULL, position, lower(name), id"
+                    ))?
+                    .query_map([], playlist_of_row)?
+                    .collect::<Result<_, _>>()?;
+                let at: std::collections::HashMap<String, usize> = lists
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (p.id.clone(), i))
+                    .collect();
+                let mut st =
+                    c.prepare("SELECT playlist, path FROM playlist_track ORDER BY playlist, pos")?;
+                let mut rows = st.query([])?;
+                while let Some(r) = rows.next()? {
+                    if let Some(&i) = at.get(&r.get::<_, String>(0)?) {
+                        lists[i].tracks.push(r.get(1)?);
                     }
                 }
-            }
-        }
-        let order: Vec<String> = std::fs::read(self.dir.join(ORDER_FILE))
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok())
-            .unwrap_or_default();
-        let rank = |id: &str| {
-            order
-                .iter()
-                .position(|x| x == id)
-                .map(|i| i + 1)
-                .unwrap_or(0)
-        };
-        out.sort_by(|a, b| {
-            let (ra, rb) = (rank(&a.id), rank(&b.id));
-            if ra != rb {
-                // Ordered ones first, in their order; the rest after, by name.
-                return match (ra, rb) {
-                    (0, _) => std::cmp::Ordering::Greater,
-                    (_, 0) => std::cmp::Ordering::Less,
-                    _ => ra.cmp(&rb),
-                };
-            }
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        out
+                Ok(lists)
+            })
+            .unwrap_or_default()
     }
 
     /// Stores the order `list` returns: `ids` first, in this order.
-    pub fn set_order(&self, ids: &[String]) -> std::io::Result<()> {
-        let mut data = serde_json::to_vec(ids)?;
-        data.push(b'\n');
-        crate::util::write_atomic(&self.dir.join(ORDER_FILE), &data)
+    pub fn set_order(&self, ids: &[String]) -> Result<(), Error> {
+        Ok(self.db.transaction(|tx| {
+            tx.execute("UPDATE playlist SET position = NULL", [])?;
+            for (i, id) in ids.iter().enumerate() {
+                tx.execute(
+                    "UPDATE playlist SET position = ?2 WHERE id = ?1",
+                    (id, i as i64 + 1),
+                )?;
+            }
+            Ok(())
+        })?)
     }
 
     /// Loads one playlist.
@@ -164,11 +169,23 @@ impl Store {
         if !valid_id(id) {
             return Err(Error::NotFound);
         }
-        let data = std::fs::read(self.file(id))?;
-        let mut p: Playlist =
-            serde_json::from_slice(&data).map_err(|e| Error::Io(format!("playlist {id}: {e}")))?;
-        p.id = id.into();
-        Ok(p)
+        let found = self.db.with(|c| {
+            let p = match c.query_row(
+                &format!("SELECT {COLUMNS} FROM playlist WHERE id = ?1"),
+                [id],
+                playlist_of_row,
+            ) {
+                Ok(p) => p,
+                Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            let tracks = c
+                .prepare("SELECT path FROM playlist_track WHERE playlist = ?1 ORDER BY pos")?
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Some(Playlist { tracks, ..p }))
+        })?;
+        found.ok_or(Error::NotFound)
     }
 
     /// Stores a new playlist.
@@ -194,10 +211,33 @@ impl Store {
         self.write(p)
     }
 
+    /// Puts a playlist back as it was (undo), with the times it had.
+    pub fn restore(&self, p: &Playlist) -> Result<(), Error> {
+        self.write(p)
+    }
+
+    /// Writes the playlist and all its tracks, or nothing.
     fn write(&self, p: &Playlist) -> Result<(), Error> {
-        let mut data = serde_json::to_vec_pretty(p).map_err(|e| Error::Io(e.to_string()))?;
-        data.push(b'\n');
-        Ok(crate::util::write_atomic(&self.file(&p.id), &data)?)
+        let smart = match &p.smart {
+            Some(q) => Some(serde_json::to_string(q).map_err(|e| Error::Io(e.to_string()))?),
+            None => None,
+        };
+        Ok(self.db.transaction(|tx| {
+            tx.execute(
+                "INSERT INTO playlist(id, name, created, updated, folder, smart)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated = excluded.updated,
+                    folder = excluded.folder, smart = excluded.smart",
+                (&p.id, &p.name, p.created, p.updated, &p.folder, &smart),
+            )?;
+            tx.execute("DELETE FROM playlist_track WHERE playlist = ?1", [&p.id])?;
+            let mut ins =
+                tx.prepare("INSERT INTO playlist_track(playlist, pos, path) VALUES (?1, ?2, ?3)")?;
+            for (i, t) in p.tracks.iter().enumerate() {
+                ins.execute((&p.id, i as i64, t))?;
+            }
+            Ok(())
+        })?)
     }
 
     /// Removes a playlist.
@@ -205,7 +245,10 @@ impl Store {
         if !valid_id(id) {
             return Err(Error::NotFound);
         }
-        Ok(std::fs::remove_file(self.file(id))?)
+        let n = self
+            .db
+            .with(|c| c.execute("DELETE FROM playlist WHERE id = ?1", [id]))?;
+        if n == 0 { Err(Error::NotFound) } else { Ok(()) }
     }
 }
 
@@ -409,10 +452,13 @@ mod tests {
         plain(std::fs::canonicalize(d).unwrap())
     }
 
+    fn store() -> Store {
+        Store::new(Db::memory())
+    }
+
     #[test]
     fn create_get_save_delete() {
-        let d = dir("crud");
-        let s = Store::new(&d).unwrap();
+        let s = store();
         let mut p = s.create("Mix", &["/a".into(), "/b".into()]).unwrap();
         assert_eq!(s.get(&p.id).unwrap().tracks, vec!["/a", "/b"]);
         p.add(1, &["/x".into()]);
@@ -422,13 +468,12 @@ mod tests {
         s.delete(&p.id).unwrap();
         assert!(matches!(s.get(&p.id), Err(Error::NotFound)));
         assert!(matches!(s.get("../etc"), Err(Error::NotFound)));
-        std::fs::remove_dir_all(d).ok();
+        assert!(matches!(s.delete(&p.id), Err(Error::NotFound)));
     }
 
     #[test]
     fn list_orders_by_stored_order_then_name() {
-        let d = dir("order");
-        let s = Store::new(&d).unwrap();
+        let s = store();
         let b = s.create("b", &[]).unwrap();
         let a = s.create("a", &[]).unwrap();
         let c = s.create("C", &[]).unwrap();
@@ -437,7 +482,6 @@ mod tests {
         s.set_order(&[c.id.clone(), b.id.clone()]).unwrap();
         assert_eq!(names(&s), vec!["C", "b", "a"]);
         let _ = a;
-        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]

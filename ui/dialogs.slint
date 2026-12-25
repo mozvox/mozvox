@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Ic } from "icons.slint";
 import {
@@ -50,6 +50,34 @@ export global InfoDlg {
     in property <string> lyrics;
 }
 
+export struct PickItem {
+    title: string,
+    hint: string,
+    /// The icon's path, for a command or a page.
+    icon: string,
+    /// A playlist shows its picture, or its first letter.
+    playlist: bool,
+    has-thumb: bool,
+    thumb: image,
+    initial: string,
+    initial-font: string,
+}
+
+/// The list that is searched and picked from with the keyboard: playlists (Ctrl+P) or commands
+/// (Ctrl+Shift+P).
+export global PickerDlg {
+    in-out property <bool> open;
+    in property <string> title;
+    in-out property <string> query;
+    in property <[PickItem]> items;
+    in-out property <int> selected;
+}
+
+export global HelpDlg {
+    in-out property <bool> open;
+    in-out property <int> tab;
+}
+
 export global AboutDlg {
     in-out property <bool> open;
     in property <string> core-info;
@@ -71,6 +99,7 @@ export global SettingsDlg {
     in-out property <bool> notifications;
     in-out property <bool> tray;
     in-out property <bool> desktop-entry;
+    in-out property <bool> remember-searches;
     in-out property <string> soundfont;
     in-out property <string> psf-bios;
     in-out property <string> rhythm-rom;
@@ -129,6 +158,7 @@ component Buttons inherits HorizontalLayout {
 component NameDialog inherits Modal {
     label: "Playlist name";
     panel-max: 22.5rem;
+    grab-focus: false;
     dismissed => { Logic.dlg-action("name-cancel"); }
 
     Heading {
@@ -173,7 +203,12 @@ component NameDialog inherits Modal {
 component ConfirmDialog inherits Modal {
     label: ConfirmDlg.title;
     panel-max: 23.75rem;
+    // The cursor starts on Cancel, so that a stray Enter keeps things as they are.
+    grab-focus: false;
     dismissed => { Logic.dlg-action("confirm-cancel"); }
+    arrow(d) => {
+        if (d < 0) { cancel-btn.focus(); } else { ok-btn.focus(); }
+    }
 
     Heading {
         text: ConfirmDlg.title;
@@ -187,12 +222,13 @@ component ConfirmDialog inherits Modal {
     }
 
     Buttons {
-        Btn {
+        cancel-btn := Btn {
             text: "Cancel";
             clicked => { Logic.dlg-action("confirm-cancel"); }
+            init => { self.focus(); }
         }
 
-        Btn {
+        ok-btn := Btn {
             text: ConfirmDlg.ok-text;
             danger: true;
             clicked => { Logic.dlg-action("confirm-ok"); }
@@ -336,43 +372,12 @@ component AboutDialog inherits Modal {
         wrap: word-wrap;
     }
 
-    Section {
-        text: "Shortcuts";
-    }
-
-    VerticalLayout {
-        spacing: 0.25rem;
-        for k in [
-            { key: "Space", what: "play / pause" },
-            { key: "← / →", what: "seek 5 s" },
-            { key: "Ctrl+← / →", what: "previous / next track" },
-            { key: "Ctrl+↑ / ↓", what: "volume" },
-            { key: "Ctrl+1 … 4", what: "home / library / queue / favorites" },
-            { key: "Delete", what: "remove selected tracks (queue, playlist)" },
-            { key: "Ctrl+F", what: "search" },
-            { key: "Ctrl+,", what: "settings" },
-            { key: "F1", what: "this window" },
-            { key: "Ctrl+Q", what: "quit" },
-        ]: HorizontalLayout {
-            spacing: 0.75rem;
-
-            Text {
-                text: k.key;
-                width: 7.5rem;
-                color: Theme.text;
-                font-size: 0.8125rem;
-                font-weight: 600;
-            }
-
-            Text {
-                text: k.what;
-                color: Theme.muted;
-                font-size: 0.8125rem;
-            }
-        }
-    }
-
     Buttons {
+        Btn {
+            text: "Help & shortcuts";
+            clicked => { Logic.dlg-action("open-help"); }
+        }
+
         Btn {
             text: "Close";
             primary: true;
@@ -539,6 +544,19 @@ component SettingsDialog inherits Modal {
                 }
             }
 
+            if SettingsDlg.tab == 1: Section {
+                text: "Data";
+            }
+            if SettingsDlg.tab == 1: HorizontalLayout {
+                alignment: start;
+
+                Btn {
+                    text: "Clear all mozvox data…";
+                    danger: true;
+                    clicked => { Logic.dlg-action("clear-data"); }
+                }
+            }
+
             if SettingsDlg.tab == 2: Field {
                 label: "Last session";
 
@@ -609,6 +627,28 @@ component SettingsDialog inherits Modal {
                 }
             }
             if SettingsDlg.tab == 3: Field {
+                label: "Search history";
+
+                VerticalLayout {
+                    spacing: 0.5rem;
+
+                    Switch {
+                        text: "Remember searches in Go to and the command palette";
+                        checked <=> SettingsDlg.remember-searches;
+                        toggled(on) => { Logic.dlg-bool("remember-searches", on); }
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+
+                        Btn {
+                            text: "Clear search history…";
+                            clicked => { Logic.dlg-action("clear-searches"); }
+                        }
+                    }
+                }
+            }
+            if SettingsDlg.tab == 3: Field {
                 label: "Desktop entry";
 
                 Switch {
@@ -653,6 +693,11 @@ component SettingsDialog inherits Modal {
             clicked => { Logic.dlg-action("open-about"); }
         }
 
+        Btn {
+            text: "Help";
+            clicked => { Logic.dlg-action("open-help"); }
+        }
+
         Rectangle { }
 
         Btn {
@@ -676,7 +721,7 @@ component SoundDialog inherits Modal {
 
         Switch {
             text: "On";
-            checked: SoundDlg.enabled;
+            checked <=> SoundDlg.enabled;
             toggled(on) => { Logic.dlg-bool("fx-enabled", on); }
         }
     }
@@ -698,7 +743,7 @@ component SoundDialog inherits Modal {
 
                 Switch {
                     text: "Mix both channels";
-                    checked: SoundDlg.mono;
+                    checked <=> SoundDlg.mono;
                     toggled(on) => { Logic.dlg-bool("fx-mono", on); }
                 }
             }
@@ -715,7 +760,7 @@ component SoundDialog inherits Modal {
 
                 Switch {
                     text: "Allow up to 200%";
-                    checked: SoundDlg.boost;
+                    checked <=> SoundDlg.boost;
                     toggled(on) => { Logic.dlg-bool("boost", on); }
                 }
             }
@@ -732,7 +777,7 @@ component SoundDialog inherits Modal {
 
                 Select {
                     model: ["Off", "Track", "Album", "Loudness"];
-                    current-index: SoundDlg.normalize;
+                    current-index <=> SoundDlg.normalize;
                     label: "Normalize volume";
                     max-width: 11.25rem;
                     selected(i) => { Logic.dlg-int("fx-normalize", i); }
@@ -764,7 +809,7 @@ component SoundDialog inherits Modal {
                 label: "Amount";
 
                 HSlider {
-                    value: SoundDlg.bass;
+                    value <=> SoundDlg.bass;
                     label: "Bass";
                     horizontal-stretch: 1;
                     changed(v) => { Logic.dlg-float("fx-bass", v); }
@@ -786,7 +831,7 @@ component SoundDialog inherits Modal {
                 HSlider {
                     minimum: 30;
                     maximum: 160;
-                    value: SoundDlg.bass-freq;
+                    value <=> SoundDlg.bass-freq;
                     label: "Bass frequency";
                     horizontal-stretch: 1;
                     changed(v) => { Logic.dlg-float("fx-bass-freq", v); }
@@ -813,7 +858,7 @@ component SoundDialog inherits Modal {
                 label: "Amount";
 
                 HSlider {
-                    value: SoundDlg.treble;
+                    value <=> SoundDlg.treble;
                     label: "Treble";
                     horizontal-stretch: 1;
                     changed(v) => { Logic.dlg-float("fx-treble", v); }
@@ -834,7 +879,7 @@ component SoundDialog inherits Modal {
 
                 Segmented {
                     model: ["Natural", "Bright"];
-                    current-index: SoundDlg.treble-mode;
+                    current-index <=> SoundDlg.treble-mode;
                     max-width: 12.5rem;
                     selected(i) => { Logic.dlg-int("fx-treble-mode", i); }
                 }
@@ -849,7 +894,7 @@ component SoundDialog inherits Modal {
 
                 Switch {
                     text: "Equalizer";
-                    checked: SoundDlg.eq;
+                    checked <=> SoundDlg.eq;
                     toggled(on) => { Logic.dlg-bool("fx-eq", on); }
                 }
 
@@ -857,7 +902,7 @@ component SoundDialog inherits Modal {
 
                 Select {
                     model: SoundDlg.presets;
-                    current-index: SoundDlg.preset;
+                    current-index <=> SoundDlg.preset;
                     label: "Preset";
                     width: 10.625rem;
                     selected(i) => { Logic.dlg-int("fx-preset", i); }
@@ -1207,16 +1252,370 @@ component ExportDialog inherits Modal {
     }
 }
 
+/// One group of the shortcut list. Where there is little room the description goes under the keys.
+component KeyGroup inherits VerticalLayout {
+    in property <string> title;
+    in property <[{ key: string, what: string }]> keys;
+    in property <bool> compact: false;
+    spacing: root.compact ? 0.5rem : 0.25rem;
+
+    Section {
+        text: root.title;
+    }
+
+    for k in root.keys: HorizontalLayout {
+        spacing: 0.75rem;
+
+        if !root.compact: Text {
+            text: k.key;
+            width: 9rem;
+            color: Theme.text;
+            font-size: 0.8125rem;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+
+        if !root.compact: Text {
+            text: k.what;
+            color: Theme.muted;
+            font-size: 0.8125rem;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+
+        if root.compact: VerticalLayout {
+            horizontal-stretch: 1;
+
+            Text {
+                text: k.key;
+                color: Theme.text;
+                font-size: 0.8125rem;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: k.what;
+                color: Theme.muted;
+                font-size: 0.75rem;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+/// The shortcuts of playing and of finding.
+component HelpKeysA inherits VerticalLayout {
+    in property <bool> compact: false;
+    spacing: 0.75rem;
+    alignment: start;
+
+    KeyGroup {
+        compact: root.compact;
+        title: "Playing";
+        keys: [
+            { key: "Space", what: "Play / pause" },
+            { key: "← / →", what: "Seek 5 seconds" },
+            { key: "Ctrl+← / →", what: "Previous / next track" },
+            { key: "Ctrl+↑ / ↓, + / −", what: "Volume" },
+            { key: "Ctrl+D", what: "Like / unlike the playing song" },
+            { key: "Ctrl+L", what: "Show / hide the lyrics" },
+            { key: "Ctrl+Shift+L", what: "Lyrics scroll with the song, or not" },
+        ];
+    }
+
+    KeyGroup {
+        compact: root.compact;
+        title: "Finding and going";
+        keys: [
+            { key: "Ctrl+F", what: "Search the list (↓ goes to the results)" },
+            { key: "Ctrl+P", what: "Go to a playlist or page by name" },
+            { key: "Ctrl+Shift+P", what: "Command palette: every action" },
+            { key: "Ctrl+Tab", what: "Next playlist (Shift: previous)" },
+            { key: "1 … 4 or Ctrl+1 … 4", what: "Home / library / queue / favorites (the digits when not typing)" },
+        ];
+    }
+
+}
+
+/// The shortcuts of the songs in a list and of the app.
+component HelpKeysB inherits VerticalLayout {
+    in property <bool> compact: false;
+    spacing: 0.75rem;
+    alignment: start;
+
+    KeyGroup {
+        compact: root.compact;
+        title: "Songs in a list";
+        keys: [
+            { key: "↑ / ↓", what: "Move the selection (Shift extends)" },
+            { key: "Ctrl+A", what: "Select all" },
+            { key: "Enter", what: "Play the selected song" },
+            { key: "Ctrl+Shift+D", what: "Like / unlike the selected songs" },
+            { key: "Ctrl+C / X / V", what: "Copy, cut, paste songs or files" },
+            { key: "Delete", what: "Remove from the queue or playlist" },
+            { key: "Ctrl+Z", what: "Undo a playlist change or a like" },
+            { key: "Ctrl+Shift+Z, Ctrl+Y", what: "Redo" },
+        ];
+    }
+
+    KeyGroup {
+        compact: root.compact;
+        title: "The app";
+        keys: [
+            { key: "Ctrl+,", what: "Settings" },
+            { key: "F1, Ctrl+/", what: "This help" },
+            { key: "Esc", what: "Close a dialog; in the search box, clear it and leave" },
+            { key: "Ctrl+Q", what: "Quit" },
+        ];
+    }
+
+}
+
+/// A short paragraph of the help.
+component HelpText inherits Text {
+    color: Theme.text;
+    font-size: 0.8125rem;
+    wrap: word-wrap;
+}
+
+component HelpDialog inherits Modal {
+    label: "Help";
+    panel-max: 52rem;
+    // Two columns of shortcuts need about 44rem.
+    property <bool> two-col: min(root.width * 0.94, 52rem) >= 44rem;
+    dismissed => { HelpDlg.open = false; }
+
+    Heading {
+        text: "Help";
+    }
+
+    TabBar {
+        model: ["Shortcuts", "Getting started", "Tips"];
+        current-index <=> HelpDlg.tab;
+    }
+
+    ScrollView {
+        height: min(help-body.preferred-height + 0.5rem, root.height - 13rem);
+        viewport-width: self.width;
+
+        help-body := VerticalLayout {
+            spacing: 0.875rem;
+            alignment: start;
+            padding-right: 0.5rem;
+
+            // Side by side where there is room, so that every shortcut is in sight at once.
+            if HelpDlg.tab == 0 && root.two-col: HorizontalLayout {
+                spacing: 1.5rem;
+
+                HelpKeysA {
+                    horizontal-stretch: 1;
+                }
+
+                HelpKeysB {
+                    horizontal-stretch: 1;
+                }
+            }
+            if HelpDlg.tab == 0 && !root.two-col: HelpKeysA {
+                compact: true;
+            }
+            if HelpDlg.tab == 0 && !root.two-col: HelpKeysB {
+                compact: true;
+            }
+
+            if HelpDlg.tab == 1: Section {
+                text: "Your music";
+            }
+            if HelpDlg.tab == 1: HelpText {
+                text: "Add the folders your music is in (Settings → Library, the folder button in the top bar, or drop a folder on the Library page). Everything inside them, subfolders too, appears in Library; Rescan picks up changes.";
+            }
+            if HelpDlg.tab == 1: Section {
+                text: "Playing";
+            }
+            if HelpDlg.tab == 1: HelpText {
+                text: "Double-click a song to play it: the list it is in becomes the queue. Drop files or folders on the window to play them, or right-click a song for more (play next, add to queue, details…).";
+            }
+            if HelpDlg.tab == 1: Section {
+                text: "Playlists";
+            }
+            if HelpDlg.tab == 1: HelpText {
+                text: "Make one with the + beside PLAYLISTS, or right-click songs → Add to playlist. Drag files or folders onto a playlist's list to add them where the line shows, and drag rows to reorder them. A smart playlist fills itself from rules you set.";
+            }
+            if HelpDlg.tab == 1: Section {
+                text: "Favorites";
+            }
+            if HelpDlg.tab == 1: HelpText {
+                text: "The heart on a song likes it; liked songs are in Favorites, and stay liked when you move the file.";
+            }
+
+            if HelpDlg.tab == 2: HelpText {
+                text: "Search forgives typos and accents, and finds a part of a word. Ctrl+P jumps to a playlist by typing a few letters of its name.";
+            }
+            if HelpDlg.tab == 2: HelpText {
+                text: "Ctrl+Shift+P lists everything the app can do, for what is playing, what is selected and the page you are on, with its shortcut beside it.";
+            }
+            if HelpDlg.tab == 2: HelpText {
+                text: "Undo (Ctrl+Z) takes back changes to playlists (adding, removing, moving songs, renaming, deleting) and likes.";
+            }
+            if HelpDlg.tab == 2: HelpText {
+                text: "The speaker button opens sound effects: tone, an equalizer, mono and normalizing the loudness. Volume boost lets the bar go up to 200%.";
+            }
+            if HelpDlg.tab == 2: HelpText {
+                text: "Without the optional mozvox-core library only common formats play; with it next to mozvox, tracker modules, chiptunes and game music too.";
+            }
+            if HelpDlg.tab == 2: HelpText {
+                text: "If F1 does nothing, another program (a global shortcut of your desktop) is taking it; Ctrl+/ opens this help as well.";
+            }
+        }
+    }
+
+    Buttons {
+        Btn {
+            text: "Close";
+            primary: true;
+            clicked => { HelpDlg.open = false; }
+        }
+    }
+}
+
+component PickerDialog inherits Modal {
+    label: PickerDlg.title;
+    panel-max: 36rem;
+    pad: 0.5rem;
+    grab-focus: false;
+    dismissed => { PickerDlg.open = false; }
+    property <length> row-h: 2.25rem;
+    property <int> sel: PickerDlg.selected;
+    // Keeps the chosen row in sight.
+    changed sel => {
+        if (list.viewport-y + root.sel * root.row-h < 0) {
+            list.viewport-y = -root.sel * root.row-h;
+        } else if (list.viewport-y + (root.sel + 1) * root.row-h > list.visible-height) {
+            list.viewport-y = list.visible-height - (root.sel + 1) * root.row-h;
+        }
+    }
+
+    // The arrows and Enter act while the cursor is in the text box.
+    FocusScope {
+        height: 2rem;
+        capture-key-pressed(e) => {
+            if (e.text == Key.DownArrow) { Logic.dlg-int("picker-move", 1); return accept; }
+            if (e.text == Key.UpArrow) { Logic.dlg-int("picker-move", -1); return accept; }
+            if (e.text == Key.PageDown) { Logic.dlg-int("picker-move", 8); return accept; }
+            if (e.text == Key.PageUp) { Logic.dlg-int("picker-move", -8); return accept; }
+            if (e.text == Key.Return) { Logic.dlg-action("picker-accept"); return accept; }
+            reject
+        }
+
+        LineEdit {
+            width: parent.width;
+            placeholder: PickerDlg.title;
+            label: PickerDlg.title;
+            text <=> PickerDlg.query;
+            edited(t) => { Logic.dlg-text("picker-query", t); }
+            init => {
+                self.focus();
+                self.select-all();
+            }
+        }
+    }
+
+    if PickerDlg.items.length == 0: Text {
+        text: "Nothing matches";
+        color: Theme.muted;
+        font-size: 0.8125rem;
+        horizontal-alignment: center;
+        height: root.row-h;
+        vertical-alignment: center;
+    }
+    list := ListView {
+        height: min(PickerDlg.items.length * root.row-h, 19rem);
+
+        for it[i] in PickerDlg.items: Rectangle {
+            height: root.row-h;
+            border-radius: 0.375rem;
+            background: i == PickerDlg.selected ? Theme.selection : row-touch.has-hover ? Theme.hover : transparent;
+
+            HorizontalLayout {
+                padding-left: 0.75rem;
+                padding-right: 0.75rem;
+                spacing: 0.75rem;
+
+                if !it.playlist: Rectangle {
+                    width: 1.5rem;
+                    height: self.width;
+                    y: (parent.height - self.height) / 2;
+
+                    Icon {
+                        d: it.icon;
+                        size: 1.125rem;
+                        color: i == PickerDlg.selected ? Theme.accent : Theme.muted;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                if it.playlist: Rectangle {
+                    width: 1.5rem;
+                    height: self.width;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 0.3125rem;
+                    background: Theme.surface;
+                    clip: true;
+                    if it.has-thumb: Image {
+                        source: it.thumb;
+                        image-fit: cover;
+                        width: 100%;
+                        height: 100%;
+                    }
+                    if !it.has-thumb: Text {
+                        text: it.initial;
+                        color: Theme.text;
+                        font-family: it.initial-font;
+                        font-weight: 700;
+                        font-size: 0.75rem;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: it.title;
+                    color: Theme.text;
+                    font-size: 0.8125rem;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                Text {
+                    text: it.hint;
+                    color: Theme.muted;
+                    font-size: 0.75rem;
+                    vertical-alignment: center;
+                }
+            }
+
+            row-touch := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { Logic.dlg-int("picker-pick", i); }
+            }
+        }
+    }
+}
+
 /// All the dialogs, over the window.
 export component Dialogs inherits Rectangle {
     background: transparent;
-    if NameDlg.open: NameDialog { }
-    if ConfirmDlg.open: ConfirmDialog { }
     if CoverDlg.open: CoverDialog { }
     if InfoDlg.open: InfoDialog { }
     if AboutDlg.open: AboutDialog { }
+    if HelpDlg.open: HelpDialog { }
     if SettingsDlg.open: SettingsDialog { }
     if SoundDlg.open: SoundDialog { }
     if SmartDlg.open: SmartDialog { }
     if ExportDlg.open: ExportDialog { }
+    if PickerDlg.open: PickerDialog { }
+    // Last, so that they stand over the dialog they were asked from.
+    if NameDlg.open: NameDialog { }
+    if ConfirmDlg.open: ConfirmDialog { }
 }

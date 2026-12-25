@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Ic, SmartIconPath } from "icons.slint";
 import { ScrollView } from "std-widgets.slint";
-import { Icon, IconButton, Spinner } from "widgets.slint";
+import { Icon, IconButton, Spinner, Tip } from "widgets.slint";
 import { App, Logic, PlaylistItem, Page } from "state.slint";
 
 /// The small play button at the end of a row, shown while the pointer is on the row.
@@ -36,6 +36,8 @@ component NavItem inherits Rectangle {
     in property <string> icon;
     in property <string> label;
     in property <string> trailing;
+    // The whole number behind a short `trailing`, shown while the pointer rests on the row.
+    in property <string> trailing-tip;
     in property <bool> playable: false;
     in property <bool> active;
     in property <bool> rail;
@@ -46,10 +48,30 @@ component NavItem inherits Rectangle {
     accessible-label: root.label;
     accessible-item-selected: root.active;
     accessible-action-default => { Logic.pick-view(root.view); }
+    property <bool> tip-shown;
+    changed hovered => {
+        if (!self.hovered) {
+            root.tip-shown = false;
+            Tip.hide();
+        }
+    }
+    property <bool> hovered: touch.has-hover || badge.has-hover;
 
     touch := TouchArea {
         mouse-cursor: MouseCursor.pointer;
-        clicked => { Logic.pick-view(root.view); }
+        clicked => {
+            Tip.hide();
+            Logic.pick-view(root.view);
+        }
+    }
+
+    Timer {
+        interval: 600ms;
+        running: touch.has-hover && root.trailing-tip != "" && !root.tip-shown && !touch.pressed;
+        triggered => {
+            root.tip-shown = true;
+            Tip.show(root.trailing-tip, touch.absolute-position.x + touch.mouse-x, touch.absolute-position.y + touch.mouse-y);
+        }
     }
 
     HorizontalLayout {
@@ -89,6 +111,36 @@ component NavItem inherits Rectangle {
         clicked => { Logic.play-view(root.view); }
     }
 
+    if root.view == "library": ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Play";
+                activated => { Logic.library-menu("play"); }
+            }
+
+            MenuItem {
+                title: "Add to queue";
+                activated => { Logic.library-menu("enqueue"); }
+            }
+            MenuSeparator { }
+
+            MenuItem {
+                title: "Add a folder…";
+                activated => { Logic.library-menu("add-folder"); }
+            }
+
+            MenuItem {
+                title: "Rescan";
+                activated => { Logic.library-menu("rescan"); }
+            }
+
+            MenuItem {
+                title: "Manage library…";
+                activated => { Logic.library-menu("manage"); }
+            }
+        }
+    }
+
     @children
 }
 
@@ -103,13 +155,32 @@ component PlaylistRow inherits Rectangle {
     property <int> zone: 1;
     height: 2rem;
     border-radius: 0.375rem;
-    background: drop.has-drag && root.zone == 1 ? Theme.selection : active ? Theme.selection : touch.has-hover || badge.has-hover ? Theme.side-hover : transparent;
+    property <brush> row-bg: drop.has-drag && root.zone == 1 ? Theme.selection : active ? Theme.selection : touch.has-hover || badge.has-hover ? Theme.side-hover : transparent;
+    background: row-bg;
+    property <bool> tip-shown;
+    property <bool> hovered: touch.has-hover || badge.has-hover;
+    changed hovered => {
+        if (!self.hovered) {
+            root.tip-shown = false;
+            Tip.hide();
+        }
+    }
     border-width: drop.has-drag && root.zone == 1 ? 1px : 0;
     border-color: Theme.accent;
     accessible-role: list-item;
     accessible-label: root.pl.name;
     accessible-item-selected: root.active;
     accessible-action-default => { Logic.pick-view("pl:" + root.pl.id); }
+
+    // How many songs it has (the sidebar has no room for the number).
+    Timer {
+        interval: 600ms;
+        running: touch.has-hover && !touch.pressed && !drop.has-drag && !root.tip-shown;
+        triggered => {
+            root.tip-shown = true;
+            Tip.show(root.pl.name + "\n" + root.pl.songs, touch.absolute-position.x + touch.mouse-x, touch.absolute-position.y + touch.mouse-y);
+        }
+    }
 
     DragArea {
         data: Logic.playlist-drag-data(root.index);
@@ -143,6 +214,7 @@ component PlaylistRow inherits Rectangle {
             if !root.pl.has-thumb: Text {
                 text: root.pl.initial;
                 color: Theme.text;
+                font-family: root.pl.initial-font;
                 font-weight: 700;
                 font-size: root.rail ? 1rem : 0.75rem;
                 horizontal-alignment: center;
@@ -267,12 +339,13 @@ export component Sidebar inherits Rectangle {
         padding-bottom: 0.375rem;
         spacing: 0;
         for it[i] in [
-            { view: "home", icon: Ic.home, label: "Home", trailing: "", playable: false },
+            { view: "home", icon: Ic.home, label: "Home", trailing: "", trailing-tip: "", playable: false },
             {
                 view: "library",
                 icon: Ic.music,
                 label: "Library",
                 trailing: App.library-count,
+                trailing-tip: App.library-count-tip,
                 playable: true
             },
             {
@@ -280,9 +353,10 @@ export component Sidebar inherits Rectangle {
                 icon: Ic.queue,
                 label: "Queue",
                 trailing: App.queue-count,
+                trailing-tip: App.queue-count-tip,
                 playable: false
             },
-            { view: "favorites", icon: Ic.heart, label: "Favorites", trailing: "", playable: true },
+            { view: "favorites", icon: Ic.heart, label: "Favorites", trailing: "", trailing-tip: "", playable: true },
         ]: Rectangle {
             height: 2rem;
             background: transparent;
@@ -294,6 +368,7 @@ export component Sidebar inherits Rectangle {
                 icon: it.icon;
                 label: it.label;
                 trailing: it.trailing;
+                trailing-tip: it.trailing-tip;
                 playable: it.playable;
                 rail: root.rail;
                 active: App.view == it.view || (it.view == "home" && App.view == "stats");

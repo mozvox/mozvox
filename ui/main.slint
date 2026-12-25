@@ -19,7 +19,7 @@ import { PlayerBar } from "player.slint";
 import { HomePage } from "home.slint";
 import { StatsPage } from "stats.slint";
 import { LyricsView } from "lyrics.slint";
-import { Dialogs } from "dialogs.slint";
+import { Dialogs, NameDlg, ConfirmDlg, CoverDlg, InfoDlg, AboutDlg, HelpDlg, SettingsDlg, SoundDlg, SmartDlg, ExportDlg, PickerDlg } from "dialogs.slint";
 export { Tray } from "tray.slint";
 
 export { Palette, Theme, Ic }
@@ -32,6 +32,9 @@ export {
     AboutDlg,
     SettingsDlg,
     SoundDlg,
+    HelpDlg,
+    PickerDlg,
+    PickItem,
     SmartDlg,
     ExportDlg,
     Dlg,
@@ -70,6 +73,12 @@ component AppBar inherits Rectangle {
     in property <length> side-width;
     height: 2.75rem;
     background: Theme.sidebar;
+    // Ctrl+F: the cursor goes to the search box.
+    property <int> focus-tick: App.search-focus-tick;
+    changed focus-tick => {
+        search.focus();
+        search.select-all();
+    }
 
     Rectangle {
         y: parent.height - 1px;
@@ -131,6 +140,8 @@ component AppBar inherits Rectangle {
                     App.search-focused = self.has-focus;
                     App.window-active = self.has-focus || App.keys-focused;
                 }
+                arrows: true;
+                arrow(d) => { Logic.search-arrow(d); }
                 edited(t) => { Logic.query-changed(t); }
                 accepted(t) => { Logic.query-changed(t); }
             }
@@ -243,6 +254,8 @@ export component MainWindow inherits Window {
     background: Theme.background;
     default-font-size: 16px * App.zoom;
     in-out property <bool> window-ready;
+    // Any dialog is open: the keys then belong to it.
+    property <bool> dialog-open: NameDlg.open || ConfirmDlg.open || CoverDlg.open || InfoDlg.open || AboutDlg.open || HelpDlg.open || SettingsDlg.open || SoundDlg.open || SmartDlg.open || ExportDlg.open || PickerDlg.open;
 
     property <bool> rail: App.narrow || App.sidebar-collapsed;
     property <length> side-width: rail ? 3.5rem : App.sidebar-rem * 1rem;
@@ -258,6 +271,12 @@ export component MainWindow inherits Window {
     }
 
     forward-focus: keys;
+    // The shortcuts work again after a dialog closes or the list is clicked.
+    property <int> keys-tick: App.keys-focus-tick;
+    changed keys-tick => { keys.focus(); }
+    changed dialog-open => {
+        if (!self.dialog-open) { keys.focus(); }
+    }
 
     DropArea {
         can-drop(e) => { Logic.can-drop-window(e.data) }
@@ -272,29 +291,66 @@ export component MainWindow inherits Window {
                 App.window-active = self.has-focus || App.search-focused;
             }
             key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    if (App.search-focused) {
+                        // In the search box Escape clears it and leaves it.
+                        App.query = "";
+                        Logic.query-changed("");
+                        self.focus();
+                    } else {
+                        Logic.escape();
+                    }
+                    return accept;
+                }
+                // Behind a dialog only Escape works (Ctrl+Q still quits).
+                if (root.dialog-open) {
+                    if (e.modifiers.control && e.text.to-lowercase() == "q") { Logic.quit(); return accept; }
+                    return reject;
+                }
+                if (e.text == Key.F1) { Logic.open-help(); return accept; }
                 if (e.modifiers.control) {
+                    let k = e.text.to-lowercase();
                     if (e.text == Key.LeftArrow) { Logic.previous(); return accept; }
                     if (e.text == Key.RightArrow) { Logic.next(); return accept; }
                     if (e.text == Key.UpArrow) { Logic.volume-wheel(1); return accept; }
                     if (e.text == Key.DownArrow) { Logic.volume-wheel(-1); return accept; }
-                    if (e.text == ",") { Logic.open-settings(); return accept; }
-                    if (e.text == "q") { Logic.quit(); return accept; }
-                    if (e.text == "f") { search-focus(); return accept; }
-                    if (e.text == "v") { Logic.paste-files(); return accept; }
+                    if (e.text == Key.Tab) { Logic.cycle-playlist(e.modifiers.shift ? -1 : 1); return accept; }
+                    if (e.text == "," ) { Logic.open-settings(); return accept; }
+                    if (e.text == "/") { Logic.open-help(); return accept; }
+                    if (k == "q") { Logic.quit(); return accept; }
+                    if (k == "f") { App.search-focus-tick += 1; return accept; }
+                    if (k == "c") { Logic.copy-rows(); return accept; }
+                    if (k == "x") { Logic.cut-rows(); return accept; }
+                    if (k == "v") { Logic.paste-rows(); return accept; }
+                    if (k == "a") { Logic.select-all(); return accept; }
+                    if (k == "z") { if (e.modifiers.shift) { Logic.redo(); } else { Logic.undo(); } return accept; }
+                    if (k == "y") { Logic.redo(); return accept; }
+                    if (k == "d") { if (e.modifiers.shift) { Logic.like-selected(); } else { Logic.toggle-now-fav(); } return accept; }
+                    if (k == "l") { if (e.modifiers.shift) { Logic.toggle-lyrics-follow(); } else { Logic.toggle-lyrics(); } return accept; }
+                    if (k == "p") { if (e.modifiers.shift) { Logic.open-palette(); } else { Logic.open-switcher(); } return accept; }
                     if (e.text == "1") { Logic.pick-view("home"); return accept; }
                     if (e.text == "2") { Logic.pick-view("library"); return accept; }
                     if (e.text == "3") { Logic.pick-view("queue"); return accept; }
                     if (e.text == "4") { Logic.pick-view("favorites"); return accept; }
                     return reject;
                 }
+                if (e.text == "1") { Logic.pick-view("home"); return accept; }
+                if (e.text == "2") { Logic.pick-view("library"); return accept; }
+                if (e.text == "3") { Logic.pick-view("queue"); return accept; }
+                if (e.text == "4") { Logic.pick-view("favorites"); return accept; }
+                if (e.text == "+" || e.text == "=") { Logic.volume-wheel(1); return accept; }
+                if (e.text == "-" || e.text == "_") { Logic.volume-wheel(-1); return accept; }
                 if (e.text == " ") { Logic.toggle-play(); return accept; }
                 if (e.text == Key.LeftArrow) { Logic.seek-by(-5); return accept; }
                 if (e.text == Key.RightArrow) { Logic.seek-by(5); return accept; }
                 if (e.text == Key.UpArrow) { Logic.select-move(-1, e.modifiers.shift); return accept; }
                 if (e.text == Key.DownArrow) { Logic.select-move(1, e.modifiers.shift); return accept; }
+                if (e.text == Key.Home) { Logic.select-jump(0, e.modifiers.shift); return accept; }
+                if (e.text == Key.End) { Logic.select-jump(1, e.modifiers.shift); return accept; }
+                if (e.text == Key.PageUp) { Logic.select-jump(2, e.modifiers.shift); return accept; }
+                if (e.text == Key.PageDown) { Logic.select-jump(3, e.modifiers.shift); return accept; }
                 if (e.text == Key.Return) { Logic.activate-selection(); return accept; }
                 if (e.text == Key.Delete) { Logic.remove-selected(); return accept; }
-                if (e.text == Key.F1) { Logic.open-about(); return accept; }
                 reject
             }
 
@@ -337,6 +393,7 @@ export component MainWindow inherits Window {
                                 wide: root.width - root.side-width - (root.lyrics-side ? App.lyrics-rem * 1rem : 0px) > 38.75rem;
                                 extra-width: Math.clamp(App.extra-chars * 0.4375rem + 0.375rem, 2.5rem, (root.width - root.side-width) * 0.1);
                             }
+
                         }
 
                         if root.lyrics-side: LyricsView {
@@ -426,5 +483,4 @@ export component MainWindow inherits Window {
         y: Tip.y + 1.5rem + self.height > root.height ? Tip.y - self.height - 0.5rem : Tip.y + 1.5rem;
     }
 
-    function search-focus() {}
 }

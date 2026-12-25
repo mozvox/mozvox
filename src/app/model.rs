@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::undo::{Change, Entry};
 use crate::engine::{Callbacks, Current, Ended, Engine};
 use crate::favorites;
 use crate::history;
@@ -176,9 +177,13 @@ pub fn sort(mut rows: Vec<RowData>, key: &str, desc: bool) -> Vec<RowData> {
     rows
 }
 
+/// Where `meta` keeps the last session's state and the home page's lists.
+pub const STATE_KEY: &str = "state";
+pub const HOME_KEY: &str = "home";
+
 /// What the next start restores: the list the queue came from, the playing
 /// track of the queue and where it was. The queue itself is kept in
-/// queue.json, written only when it changes.
+/// the database's queue table, written only when it changes.
 #[derive(Serialize, Deserialize, Default, Debug)]
 struct SavedState {
     /// The page the queue was made from.
@@ -187,7 +192,7 @@ struct SavedState {
     index: i64,
     /// Where it was.
     pos_ms: i64,
-    /// A check that queue.json belongs to it.
+    /// A check that the stored queue belongs to it.
     queue_len: usize,
 }
 
@@ -237,6 +242,7 @@ struct Inner {
 
 /// The app's state and actions.
 pub struct Model {
+    pub db: Arc<crate::db::Db>,
     pub set: settings::Store,
     pub lib: Library,
     pub favs: favorites::Store,
@@ -245,6 +251,9 @@ pub struct Model {
     pub lists: playlist::Store,
     pub eng: Engine,
     inner: Mutex<Inner>,
+    undo: Mutex<super::undo::Undo>,
+    /// Files that failed to play in this run, with why.
+    bad: Mutex<std::collections::HashMap<String, String>>,
     scan_cancel: Mutex<Option<Arc<AtomicBool>>>,
     export_cancel: Mutex<Option<Arc<AtomicBool>>>,
     home_gen: AtomicI64,
@@ -268,16 +277,14 @@ impl Model {
         warnings.extend(err.map(|e| format!("settings: {e}")));
         let data = dirs::data_dir().ok_or("no home folder")?;
         std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-        let (lib, err) = Library::open(&data.join("library.json"));
-        warnings.extend(err.map(|e| format!("library: {e}")));
-        let favs = favorites::Store::open(&data.join("favorites.json")).unwrap_or_else(|e| {
-            warnings.push(format!("favorites: {e}"));
-            favorites::Store::open(&data.join("favorites.json.empty")).expect("empty favorites")
-        });
-        let lists = playlist::Store::new(&data.join("playlists")).map_err(|e| e.to_string())?;
-        let hist = history::Store::open(&data.join("history"))?;
+        let db = crate::db::Db::open(&data.join("mozvox.db"))?;
+        let (lib, err) = Library::open(db.clone());
+        warnings.extend(err);
+        let favs = favorites::Store::open(db.clone())?;
+        let lists = playlist::Store::new(db.clone());
+        let hist = history::Store::open(db.clone())?;
         let stats = match Stats::load(&hist) {
-            Ok((s, _)) => s,
+            Ok(s) => s,
             Err(e) => {
                 warnings.push(format!("statistics: {e}"));
                 Stats::new()
@@ -296,7 +303,13 @@ impl Model {
                     }
                 }),
                 error: Box::new(move |p, e| {
-                    let _ = &w2;
+                    if let Some(m) = w2.upgrade() {
+                        m.bad
+                            .lock()
+                            .unwrap_or_else(|x| x.into_inner())
+                            .insert(p.clone(), e.clone());
+                        m.bump();
+                    }
                     error(p, e)
                 }),
             };
@@ -306,6 +319,7 @@ impl Model {
                 Engine::new(cb)
             };
             Model {
+                db,
                 set,
                 lib,
                 favs,
@@ -314,6 +328,8 @@ impl Model {
                 lists,
                 eng,
                 inner: Mutex::new(Inner::default()),
+                undo: Mutex::new(super::undo::Undo::default()),
+                bad: Mutex::new(Default::default()),
                 scan_cancel: Mutex::new(None),
                 export_cancel: Mutex::new(None),
                 home_gen: AtomicI64::new(0),
@@ -402,11 +418,22 @@ impl Model {
     /// Likes or unlikes the tracks at `paths` (all liked when any is not).
     pub fn toggle_fav(&self, paths: &[String]) -> Result<(), String> {
         let on = paths.iter().any(|p| !self.is_fav(p));
+        let mut before = Vec::new();
         for p in paths {
             let sum = self.sum_of(p);
             if !sum.is_empty() {
+                before.push((sum.clone(), p.clone(), self.favs.has(&sum)));
                 self.favs.set(&sum, p, on)?;
             }
+        }
+        if !before.is_empty() {
+            let what = match (on, before.len()) {
+                (true, 1) => "liked a song".to_string(),
+                (false, 1) => "unliked a song".to_string(),
+                (true, n) => format!("liked {n} songs"),
+                (false, n) => format!("unliked {n} songs"),
+            };
+            self.note(what, Change::Likes(before));
         }
         self.bump();
         Ok(())
@@ -427,7 +454,16 @@ impl Model {
                 }
             }
         };
-        self.row_of(&t, idx)
+        let mut r = self.row_of(&t, idx);
+        // A file that is gone, or that failed to play, is marked as such.
+        if r.err.is_empty() {
+            if let Some(e) = self.bad.lock().unwrap_or_else(|x| x.into_inner()).get(path) {
+                r.err = e.clone();
+            } else if !Path::new(path).exists() {
+                r.err = "File not found".into();
+            }
+        }
+        r
     }
 
     fn row_of(&self, t: &Track, idx: i32) -> RowData {
@@ -526,6 +562,34 @@ impl Model {
         rows
     }
 
+    /// The rows of a view that match a search, exact matches first. In the
+    /// library the full-text index finds them at once; the typo-tolerant pass
+    /// over every row runs only when there are few exact ones.
+    pub fn search_rows(
+        self: &Arc<Self>,
+        view: &str,
+        query: &str,
+        on_probed: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Vec<RowData> {
+        const TYPOS_BELOW: usize = 30;
+        if view == VIEW_LIBRARY {
+            if let Some(found) = self.lib.search(query) {
+                let exact: Vec<RowData> = self
+                    .lib
+                    .tracks()
+                    .iter()
+                    .filter(|t| found.contains(&t.path))
+                    .filter(|t| t.error.is_empty() && self.lib.in_folders(&t.path))
+                    .map(|t| self.row_of(t, -1))
+                    .collect();
+                if exact.len() >= TYPOS_BELOW {
+                    return exact;
+                }
+            }
+        }
+        filter(self.rows(view, on_probed), query)
+    }
+
     pub fn smart_tracks(&self, pl: &Playlist) -> Vec<Track> {
         match &pl.smart {
             Some(q) => smart::evaluate(
@@ -571,13 +635,158 @@ impl Model {
         if name.is_empty() {
             return None;
         }
-        self.lists.create(name, paths).ok()
+        let pl = self.lists.create(name, paths).ok()?;
+        self.note(
+            format!("created “{}”", pl.name),
+            Change::Playlist {
+                id: pl.id.clone(),
+                before: None,
+            },
+        );
+        Some(pl)
+    }
+
+    // ---- undo ----
+
+    fn note(&self, what: String, change: Change) {
+        self.undo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Entry { what, change });
+    }
+
+    /// Remembers a playlist as it is, before a change of it.
+    fn note_playlist(&self, pl: &Playlist, what: String) {
+        self.note(
+            what,
+            Change::Playlist {
+                id: pl.id.clone(),
+                before: Some(pl.clone()),
+            },
+        );
+    }
+
+    /// Takes back the last change; what it was, if there was one.
+    pub fn undo(&self) -> Option<String> {
+        self.step(true)
+    }
+
+    /// Does again what was taken back.
+    pub fn redo(&self) -> Option<String> {
+        self.step(false)
+    }
+
+    fn step(&self, undoing: bool) -> Option<String> {
+        let entry = {
+            let mut u = self.undo.lock().unwrap_or_else(|e| e.into_inner());
+            if undoing { u.pop_undo() } else { u.pop_redo() }?
+        };
+        let inverse = self.apply(entry.change.clone());
+        let mut u = self.undo.lock().unwrap_or_else(|e| e.into_inner());
+        match inverse {
+            Ok(change) => {
+                let back = Entry {
+                    what: entry.what.clone(),
+                    change,
+                };
+                if undoing {
+                    u.keep_for_redo(back)
+                } else {
+                    u.keep_for_undo(back)
+                }
+                drop(u);
+                self.bump();
+                Some(entry.what)
+            }
+            Err(_) => {
+                // What it referred to is gone: forget the history.
+                u.clear();
+                None
+            }
+        }
+    }
+
+    /// Puts a state back; returns the change that undoes this one.
+    fn apply(&self, change: Change) -> Result<Change, String> {
+        match change {
+            Change::Playlist { id, before } => {
+                let current = self.lists.get(&id).ok();
+                match &before {
+                    Some(p) => self.lists.restore(p).map_err(|e| e.to_string())?,
+                    None => {
+                        let _ = self.lists.delete(&id);
+                    }
+                }
+                Ok(Change::Playlist {
+                    id,
+                    before: current,
+                })
+            }
+            Change::Likes(items) => {
+                let mut inverse = Vec::new();
+                for (sum, path, on) in items {
+                    inverse.push((sum.clone(), path.clone(), self.favs.has(&sum)));
+                    self.favs.set(&sum, &path, on)?;
+                }
+                Ok(Change::Likes(inverse))
+            }
+        }
+    }
+
+    /// Renames a playlist.
+    pub fn rename_playlist(&self, id: &str, name: &str) -> Result<(), String> {
+        let mut pl = self.lists.get(id).map_err(|e| e.to_string())?;
+        self.note_playlist(&pl, format!("renamed “{}”", pl.name));
+        pl.name = name.into();
+        self.lists.save(&mut pl).map_err(|e| e.to_string())
+    }
+
+    /// Deletes a playlist (Ctrl+Z brings it back).
+    pub fn delete_playlist(&self, id: &str) {
+        if let Ok(pl) = self.lists.get(id) {
+            self.note_playlist(&pl, format!("deleted “{}”", pl.name));
+        }
+        let _ = self.lists.delete(id);
+    }
+
+    /// Saves a playlist whose rules or name were edited.
+    pub fn save_playlist_edit(
+        &self,
+        before: Option<&Playlist>,
+        pl: &mut Playlist,
+    ) -> Result<(), String> {
+        if let Some(b) = before {
+            self.note_playlist(b, format!("changed “{}”", b.name));
+        }
+        self.lists.save(pl).map_err(|e| e.to_string())
     }
 
     /// Appends paths to a playlist; returns its name.
     pub fn add_to_playlist(&self, id: &str, paths: &[String]) -> Result<String, String> {
+        self.insert_into_playlist(id, None, paths)
+    }
+
+    /// Puts paths into a playlist before position `at` (None: at the end);
+    /// returns its name.
+    pub fn insert_into_playlist(
+        &self,
+        id: &str,
+        at: Option<usize>,
+        paths: &[String],
+    ) -> Result<String, String> {
         let mut pl = self.lists.get(id).map_err(|e| e.to_string())?;
-        pl.add(pl.tracks.len(), paths);
+        if pl.smart.is_some() {
+            return Err("A smart playlist is made by its rules".into());
+        }
+        self.note_playlist(
+            &pl,
+            format!(
+                "added {} to “{}”",
+                util::plural(paths.len(), "a song", &format!("{} songs", paths.len())),
+                pl.name
+            ),
+        );
+        pl.add(at.unwrap_or(pl.tracks.len()), paths);
         self.lists.save(&mut pl).map_err(|e| e.to_string())?;
         self.bump();
         Ok(pl.name)
@@ -598,6 +807,7 @@ impl Model {
         if pl.smart.is_some() {
             return;
         }
+        self.note_playlist(&pl, format!("removed songs from “{}”", pl.name));
         pl.remove(idx);
         let _ = self.lists.save(&mut pl);
         self.bump();
@@ -618,6 +828,7 @@ impl Model {
         if pl.smart.is_some() || order.len() != pl.tracks.len() {
             return;
         }
+        self.note_playlist(&pl, format!("moved songs in “{}”", pl.name));
         pl.tracks = order.iter().map(|&o| pl.tracks[o].clone()).collect();
         let _ = self.lists.save(&mut pl);
         self.bump();
@@ -784,10 +995,6 @@ impl Model {
 
     // ---- state of the last session ----
 
-    fn state_path(&self, name: &str) -> PathBuf {
-        self.data_dir.join(name)
-    }
-
     /// Writes the playing state (when the setting is on). Cheap enough to call
     /// every few seconds: the queue is written only after it changed.
     pub fn save_state(&self) {
@@ -802,7 +1009,7 @@ impl Model {
             changed
         };
         if write_queue {
-            util::write_json(&self.state_path("queue.json"), &self.eng.queue());
+            let _ = self.db.set_queue(&self.eng.queue());
         }
         let queue_len = self.eng.queue_len();
         let mut st = SavedState {
@@ -818,7 +1025,9 @@ impl Model {
         } else {
             return; // opening a track: keep what was saved
         }
-        util::write_json(&self.state_path("state.json"), &st);
+        if let Ok(j) = serde_json::to_string(&st) {
+            let _ = self.db.set_meta(STATE_KEY, &j);
+        }
     }
 
     /// Reopens the saved queue, paused on its track at its position. Returns
@@ -827,10 +1036,8 @@ impl Model {
         if !self.set.get().restore_state {
             return None;
         }
-        let st: SavedState =
-            serde_json::from_slice(&std::fs::read(self.state_path("state.json")).ok()?).ok()?;
-        let queue: Vec<String> =
-            serde_json::from_slice(&std::fs::read(self.state_path("queue.json")).ok()?).ok()?;
+        let st: SavedState = serde_json::from_str(&self.db.meta(STATE_KEY)?).ok()?;
+        let queue = self.db.queue();
         if queue.is_empty() || queue.len() != st.queue_len {
             return None;
         }
@@ -892,6 +1099,8 @@ impl Model {
         self.cancel_export();
         self.eng.close();
         self.hist.close();
+        let _ = self.lib.save();
+        self.db.checkpoint();
     }
 
     // ---- lyrics ----
@@ -957,10 +1166,6 @@ impl Model {
 
     // ---- the home page's playlists ----
 
-    fn home_cache_path(&self) -> PathBuf {
-        self.state_path("home.json")
-    }
-
     /// Fills the home page's playlists from what the last visit (maybe of an
     /// earlier run) found, so that the page is whole when it opens; fixed lists
     /// not known yet show as being prepared.
@@ -970,9 +1175,10 @@ impl Model {
             return;
         }
         g.home_loaded = true;
-        let saved: HomeSaved = std::fs::read(self.home_cache_path())
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok())
+        let saved: HomeSaved = self
+            .db
+            .meta(HOME_KEY)
+            .and_then(|d| serde_json::from_str(&d).ok())
             .unwrap_or_default();
         g.home_updated = saved.updated / 1_000_000_000;
         g.home_seed = saved.seed;
@@ -1091,14 +1297,14 @@ impl Model {
                 on_group();
             }
             let now = util::unix_now();
-            util::write_json(
-                &m.home_cache_path(),
-                &HomeSaved {
-                    updated: now * 1_000_000_000,
-                    seed,
-                    lists: all,
-                },
-            );
+            let saved = HomeSaved {
+                updated: now * 1_000_000_000,
+                seed,
+                lists: all,
+            };
+            if let Ok(j) = serde_json::to_string(&saved) {
+                let _ = m.db.set_meta(HOME_KEY, &j);
+            }
             if m.home_gen.load(Ordering::Relaxed) == epoch {
                 m.g().home_updated = now;
                 on_done();

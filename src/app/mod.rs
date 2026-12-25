@@ -1,10 +1,13 @@
 pub mod actions;
+pub mod commands;
 pub mod covers;
 pub mod dialogs;
+pub mod keymap;
 pub mod model;
 pub mod pages;
 pub mod platform;
 pub mod shell;
+pub mod undo;
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -49,6 +52,7 @@ pub fn run(args: Args, silent: bool, screenshot: Option<(String, u64)>) -> Resul
         }),
     };
     let m = model::Model::open(hooks, silent)?;
+    keymap::install(&ui);
     let sh = Shell::new(m.clone(), &ui);
     shell::install(sh.clone());
     sh.init(&ui, args, screenshot);
@@ -98,7 +102,7 @@ impl Shell {
         });
         self.restore_geometry(ui);
         self.reload_playlists();
-        a.set_library_count(self.m.lib.count_in_folders().to_string().into());
+        self.show_counts(&a);
         // A restored session shows the list it came from.
         let restored = if args.files.is_empty() {
             self.m.restore_state()
