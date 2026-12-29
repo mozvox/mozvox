@@ -243,7 +243,9 @@ impl Library {
         let abs: Vec<String> = roots
             .iter()
             .map(|r| {
-                let p = std::fs::canonicalize(r).unwrap_or_else(|_| PathBuf::from(r));
+                let p = crate::playlist::plain(
+                    std::fs::canonicalize(r).unwrap_or_else(|_| PathBuf::from(r)),
+                );
                 crate::playlist::clean(&std::path::absolute(&p).unwrap_or(p))
                     .to_string_lossy()
                     .into_owned()
@@ -657,7 +659,7 @@ pub fn under(path: &str, roots: &[String]) -> bool {
         path == r
             || path
                 .strip_prefix(r.as_str())
-                .is_some_and(|rest| rest.starts_with('/'))
+                .is_some_and(|rest| rest.starts_with(std::path::is_separator))
     })
 }
 
@@ -671,6 +673,8 @@ mod tests {
         assert!(under("/m/music/a.xm", &roots));
         assert!(under("/m/music", &roots));
         assert!(!under("/m/music2/a.xm", &roots));
+        let win = vec![r"D:\Music".to_string()];
+        assert!(under(r"D:\Music\a.mp3", &win) || !cfg!(windows));
     }
 
     #[test]

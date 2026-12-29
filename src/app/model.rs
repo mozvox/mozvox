@@ -942,7 +942,9 @@ impl Model {
             };
             if md.is_dir() {
                 folder = Some(input.clone());
-                let root = std::fs::canonicalize(input).unwrap_or_else(|_| PathBuf::from(input));
+                let root = crate::playlist::plain(
+                    std::fs::canonicalize(input).unwrap_or_else(|_| PathBuf::from(input)),
+                );
                 let mut it = walkdir::WalkDir::new(&root).follow_links(true).into_iter();
                 while let Some(e) = it.next() {
                     let Ok(e) = e else { continue };
