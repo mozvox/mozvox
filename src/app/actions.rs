@@ -785,7 +785,20 @@ impl Shell {
             // One playlist per folder; loose files together.
             let mut groups: Vec<(String, Vec<String>)> = Vec::new();
             let mut loose: Vec<String> = Vec::new();
+            // A dropped playlist file is a playlist of its own, named after the file.
+            let mut imported: Vec<(String, Vec<String>)> = Vec::new();
             for f in &files {
+                if super::model::is_playlist_file(f) {
+                    let (paths, _) = m.expand(std::slice::from_ref(f));
+                    if !paths.is_empty() {
+                        let name = std::path::Path::new(f)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        imported.push((name, paths));
+                    }
+                    continue;
+                }
                 if std::fs::metadata(f).map(|md| md.is_dir()).unwrap_or(false) {
                     let (paths, _) = m.expand(std::slice::from_ref(f));
                     if !paths.is_empty() {
@@ -801,6 +814,12 @@ impl Shell {
             }
             super::shell::post(move |sh| {
                 let mut last = None;
+                for (name, paths) in &imported {
+                    if let Some(pl) = sh.m.create_playlist(name, paths) {
+                        sh.m.place_before(&pl.id, &before);
+                        last = Some(pl.id);
+                    }
+                }
                 for (folder, paths) in &groups {
                     if let Some(id) = sh.m.folder_playlist(folder, paths) {
                         sh.m.place_before(&id, &before);
@@ -808,7 +827,7 @@ impl Shell {
                     }
                 }
                 sh.reload_playlists();
-                if let (Some(id), 1) = (last, groups.len()) {
+                if let (Some(id), 1) = (last, groups.len() + imported.len()) {
                     sh.set_view(&format!("{PL_PREFIX}{id}"));
                 }
             });
