@@ -80,6 +80,7 @@ export global HelpDlg {
 
 export global AboutDlg {
     in-out property <bool> open;
+    in property <string> version;
     in property <string> core-info;
 }
 
@@ -352,7 +353,7 @@ component AboutDialog inherits Modal {
     dismissed => { AboutDlg.open = false; }
 
     Text {
-        text: "mozvox";
+        text: "mozvox " + AboutDlg.version;
         color: Theme.text;
         font-size: 1.25rem;
         font-weight: 700;

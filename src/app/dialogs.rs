@@ -167,6 +167,7 @@ impl Shell {
             )
         };
         let d = ui.global::<AboutDlg>();
+        d.set_version(env!("MOZVOX_VERSION").into());
         d.set_core_info(info.into());
         d.set_open(true);
     }

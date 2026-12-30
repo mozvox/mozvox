@@ -964,8 +964,8 @@ impl Model {
                 if let Ok(es) = crate::player::read_playlist(Path::new(input)) {
                     paths.extend(
                         es.into_iter()
-                            .filter(|e| !e.path.is_empty())
-                            .map(|e| e.path),
+                            .map(|e| e.path)
+                            .filter(|p| library::supported(p)),
                     );
                 }
             } else if library::supported(input) {

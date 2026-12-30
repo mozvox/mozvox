@@ -974,8 +974,8 @@ impl Shell {
                     Ok(es) => {
                         let paths: Vec<String> = es
                             .into_iter()
-                            .filter(|e| !e.path.is_empty())
                             .map(|e| e.path)
+                            .filter(|p| crate::library::supported(p))
                             .collect();
                         if paths.is_empty() {
                             sh.toast("No tracks in that playlist");
